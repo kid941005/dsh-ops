@@ -1,7 +1,6 @@
 import { CatalogReminder, type SessionList } from './catalog-reminder.js'
 import type { Context, PluginDetailProps } from '../../host/types.js'
 import type {} from '../../host/types.js'
-import { useSyncExternalStore } from 'react'
 import { RUNTIME_REMOTE } from '../../settings/runtime-contract.js'
 import type { BashSource, RuntimeAction, RuntimeRemote } from '../../settings/runtime-contract.js'
 import { en, zh } from './locales.js'
@@ -9,7 +8,6 @@ import type { Translator } from './locales.js'
 import { RowSettings } from './row-settings.js'
 import { DiagnosticsSection, hasStatus } from './detail.js'
 import { WizardCard } from './wizard.js'
-import type { PluginInstaller } from './detail.js'
 import type { SettingsProps } from './forms.js'
 import { ROW_ID } from './row-schema.js'
 
@@ -19,25 +17,6 @@ interface RemoteHost {
   $mount(remote: typeof RUNTIME_REMOTE): Promise<unknown>
 }
 
-/**
- * The Host's access gate, as published on the `remoteAccess` Client service.
- *
- * A local subset: this bundle only keeps effects installed while one endpoint
- * is allowed, and the Host still enforces every Remote call of its own accord.
- * A Host that publishes no such service has no per-call permission surface.
- */
-interface RemoteAccessGate {
-  /**
-   * Keep the callback's effects installed while the peer may call `action`.
-   * @param action - a `pluginManager/*` endpoint of the Host's Remote map.
-   * @param callback - creates one disposer for the installed effects, or an iterable of them.
-   * @returns an idempotent disposer for the controller and its effects.
-   */
-  whenAccess(action: string, callback: () => (() => void) | Iterable<() => void>): () => void
-}
-
-/** The one plugin-manager endpoint the companion controls cannot work without. */
-const PLUGIN_LIST = 'pluginManager/listPlugins'
 export const name = 'dsh-ops-settings'
 export const inject = ['slots', 'locale', 'remote']
 export async function apply(ctx: Context): Promise<void> {
@@ -69,53 +48,13 @@ export async function apply(ctx: Context): Promise<void> {
     : ''
   const miss = async (): Promise<never> => { throw new Error(reason) }
   const api: RuntimeRemote = mounted ?? { snapshot: miss, plan: miss, select: miss, installProgress: miss, execute: miss, applyDefaultPreset: miss, restoreConfig: miss,
-    maintain: miss, wizardTarget: miss, wizardModels: miss, wizardRun: miss, wizardApply: miss, wizardRemember: miss, wizardPins: miss, wizardSetPins: miss }
-  // The companion installer is a second Remote namespace that mounts separately
-  // from the gateway. Its lifetime only controls the companion controls, so the
-  // row and its draft can stay mounted either way.
-  let plugins: PluginInstaller | undefined
-  const listeners = new Set<() => void>()
-  const subscribe = (listener: () => void) => {
-    listeners.add(listener)
-    return () => { listeners.delete(listener) }
-  }
-  const snapshot = () => plugins
-  const publish = (installer: PluginInstaller | undefined) => {
-    plugins = installer
-    for (const listener of listeners) listener()
-  }
-  /**
-   * Subscribe the installer namespace, including its own unmount.
-   * @returns the disposer that withdraws the subscription and its published installer.
-   */
-  const mountInstaller = (): (() => void) => {
-    const fiber = ctx.inject(['remote:pluginManager'], inner => {
-      const installer = inner.get('remote:pluginManager') as PluginInstaller
-      inner.effect(() => {
-        publish(installer)
-        return () => { if (plugins === installer) publish(undefined) }
-      }, 'dsh-ops: companion installer')
-    })
-    return () => { void fiber.dispose() }
-  }
-  // A peer that may not read the Host's plugin list must not be asked to: the
-  // installer is subscribed only while `pluginManager/listPlugins` is allowed,
-  // so a withdrawn grant publishes nothing and the page sends no call at all.
-  // The install action is only reachable behind that read; the Host still
-  // enforces `pluginManager/installBundle` itself. A Host without an access gate
-  // has no per-call permission surface, so there the installer stays as it was.
-  const access = ctx.get('remoteAccess') as RemoteAccessGate | undefined
-  if (access === undefined) void mountInstaller()
-  else {
-    ctx.effect(() => access.whenAccess(PLUGIN_LIST, function* () {
-      yield mountInstaller()
-    }), 'dsh-ops: companion installer access gate')
-  }
+    maintain: miss, wizardTarget: miss, wizardModels: miss, wizardRun: miss, wizardApply: miss, wizardRemember: miss, wizardPins: miss, wizardSetPins: miss,
+    pwsh7Status: miss, pwsh7Report: miss }
   function Configuration(props: SettingsProps) {
-    return <RowSettings {...props} plugins={useSyncExternalStore(subscribe, snapshot, snapshot)} api={api} />
+    return <RowSettings {...props} api={api} />
   }
   function Diagnostics(props: PluginDetailProps & { t: Translator }) {
-    return <DiagnosticsSection {...props} plugins={useSyncExternalStore(subscribe, snapshot, snapshot)} api={api} />
+    return <DiagnosticsSection {...props} api={api} />
   }
   ctx.slots.inject('conversation.hero.options', function* () {
     const sessions = ctx.get('sessions') as { list?: SessionList } | undefined

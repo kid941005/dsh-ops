@@ -44,7 +44,7 @@ await test('the page matches the host descriptor, and the opt-in switches share 
   }
   // compat/panel/tui used to be three single-switch cards; they are one card now.
   const other = GROUPS.find(group => group.id === 'other')
-  assert.deepEqual(other.fields.map(spec => flatKey(spec.path)), ['panel.enabled', 'tui.enabled', 'other.pwsh7Link'])
+  assert.deepEqual(other.fields.map(spec => flatKey(spec.path)), ['panel.enabled', 'tui.enabled', 'other.pwsh7Link', 'other.pwsh7Gate'])
   for (const section of ['panel', 'tui']) assert.deepEqual(Object.keys(Config.dict[section].dict), ['enabled'])
   assert.equal(ROW_ID, 'dsh-ops')
 })
@@ -107,7 +107,7 @@ await test('the status card reports the resolved executor and its candidates', (
   assert.equal(view.summary, en.summaryNiubashBundled)
   // The optional `<DSH_HOME>` copy is not a fact of the running executor.
   assert.deepEqual(view.facts.map(fact => fact.value), ['win32', `${en.engineNiubash}（${en.sourceBundled}）`,
-    bundled.file, 'C:/Git/bin/bash.exe', en.statusPwshReady])
+    bundled.file, 'C:/Git/bin/bash.exe', en.statusPwshReady, en.statusNone, en.statusPwsh7Auto])
   // An explicit path is reported as such, with its engine.
   const git = { ...bundled, source: 'config', engine: 'msys', file: 'C:/Git/bin/bash.exe' }
   const configured = statusView({ ...base, modes: [git], bash: { available: true, source: 'config', engine: 'msys', file: git.file, detail: 'configured bash executable' } }, t)
@@ -200,12 +200,15 @@ await test('the companion linkage locks the host-shell hide switch off', () => {
   const effective = effectiveMode(gate.standard, gate.global, gate.other.config.pwsh7Link)
   assert.equal(effective.hidePwsh, false, 'linked: the host shell stays visible')
   assert.equal(draftFor({ other: { pwsh7Link: true } })['other.pwsh7Link'], true)
-  // Detection turns the link on until the operator sets it explicitly.
+  // Built-in PowerShell 7 links by default until the operator sets it explicitly.
   assert.equal(draftFor({}, { pwsh7Installed: true })['other.pwsh7Link'], true)
-  assert.equal(draftFor({}, { pwsh7Installed: false })['other.pwsh7Link'], false)
+  assert.equal(draftFor({}, { pwsh7Installed: false })['other.pwsh7Link'], true)
   assert.equal(draftFor({ other: { pwsh7Link: false } }, { pwsh7Installed: true })['other.pwsh7Link'], false, 'an explicit off wins')
   const free = resolveMergedConfig({ standard: { hidePwsh: true } })
-  assert.equal(effectiveMode(free.standard, free.global).hidePwsh, true)
+  assert.equal(free.other.config.pwsh7Link, true)
+  assert.equal(effectiveMode(free.standard, free.global, free.other.config.pwsh7Link).hidePwsh, false)
+  const unlinked = resolveMergedConfig({ standard: { hidePwsh: true }, other: { pwsh7Link: false } })
+  assert.equal(effectiveMode(unlinked.standard, unlinked.global, unlinked.other.config.pwsh7Link).hidePwsh, true)
   assert.equal(resolveMergedConfig({ global: { hidePwsh: true }, standard: {} }).standard.config.hidePwsh, true)
   assert.equal(effectiveMode(resolveMergedConfig({ global: { hidePwsh: false }, standard: { hidePwsh: true } }).standard,
     resolveMergedConfig({ global: { hidePwsh: false } }).global).hidePwsh, false)
@@ -250,14 +253,13 @@ await test('a link the operator flips is always written', () => {
   // Installed and detected on, turned off: the explicit off must be saved.
   const installed = draftFor({}, { pwsh7Installed: true })
   assert.deepEqual(changedFields({ ...installed, 'other.pwsh7Link': false }, {}, { pwsh7Installed: true }), [{ op: 'set', path: ['other', 'pwsh7Link'], value: false }])
-  // Not installed, turned on: the explicit on must be saved.
-  const absent = draftFor({}, { pwsh7Installed: false })
-  assert.deepEqual(changedFields({ ...absent, 'other.pwsh7Link': true }, {}, { pwsh7Installed: false }), [{ op: 'set', path: ['other', 'pwsh7Link'], value: true }])
   // A saved value wins over detection and is not rewritten on every save.
   const savedOff = { other: { pwsh7Link: false } }
   const reloaded = draftFor(savedOff, { pwsh7Installed: true })
   assert.equal(reloaded['other.pwsh7Link'], false)
   assert.deepEqual(changedFields(reloaded, savedOff, { pwsh7Installed: true }), [])
+  // Turning a saved explicit off back on is saved as an explicit on.
+  assert.deepEqual(changedFields({ ...reloaded, 'other.pwsh7Link': true }, savedOff, { pwsh7Installed: true }), [{ op: 'set', path: ['other', 'pwsh7Link'], value: true }])
 })
 
 await test('a linked development install still finds the profile that mounts it', () => {

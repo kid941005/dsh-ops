@@ -83,6 +83,7 @@ export const GROUPS: readonly GroupSpec[] = Object.freeze([
     field(at('panel', 'enabled'), 'featurePanel', 'featurePanelHint'),
     field(at('tui', 'enabled'), 'featureTui', 'featureTuiHint'),
     field(at('other', 'pwsh7Link'), 'featurePwsh7Link', 'featurePwsh7LinkHint'),
+    field(at('other', 'pwsh7Gate'), 'featurePwsh7Gate', 'featurePwsh7GateHint'),
   ]) },
 ])
 
@@ -94,7 +95,7 @@ const DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
   'ptc.enabled': true, 'ptc.residentTools': true, 'ptc.bash': true, 'ptc.hidePwsh': true, 'ptc.hideOfficialTools': true, 'ptc.dynamicTools': true,
   'ops-ptc.enabled': true, 'ops-ptc.residentTools': true, 'ops-ptc.hideOfficialTools': true, 'ops-ptc.dynamicTools': true,
   'cordis.enabled': true, 'cordis.residentTools': true, 'cordis.bash': true, 'cordis.hidePwsh': true, 'cordis.hideOfficialTools': true, 'cordis.dynamicTools': true,
-  'panel.enabled': false, 'tui.enabled': false, 'other.pwsh7Link': false,
+  'panel.enabled': false, 'tui.enabled': false, 'other.pwsh7Link': true, 'other.pwsh7Gate': true,
 })
 
 /** The draft key of one switch. */

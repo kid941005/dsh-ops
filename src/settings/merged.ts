@@ -66,7 +66,7 @@ export interface MergedConfig {
   readonly panel: FeatureState<PanelConfig>
   readonly tui: FeatureState<ActivityConfig>
   readonly disk: FeatureState<DiskConfig>
-  readonly other: FeatureState<{ pwsh7Link: boolean }>
+  readonly other: FeatureState<{ pwsh7Link: boolean; pwsh7Gate: boolean; pwsh7OverridePath: string }>
 }
 
 const ENABLED_BY_DEFAULT: Readonly<Record<Feature, boolean>> = Object.freeze({
@@ -207,15 +207,26 @@ function diskState(value: unknown): FeatureState<DiskConfig> {
     : { enabled, config: resolved as DiskConfig }
 }
 
-function otherState(value: unknown): FeatureState<{ pwsh7Link: boolean }> {
+const OTHER_KEYS = ['pwsh7Link', 'pwsh7Gate', 'pwsh7OverridePath'] as const
+
+function otherState(value: unknown): FeatureState<{ pwsh7Link: boolean; pwsh7Gate: boolean; pwsh7OverridePath: string }> {
   const raw = object('other', value)
   if (Object.hasOwn(raw, 'config') && Object.keys(raw).every(key => ['config', 'raw', 'enabled'].includes(key))) return otherState(raw.raw ?? raw.config)
   // `enabled` may arrive from the validated shape; this section has no enable switch.
-  for (const key of Object.keys(raw)) if (key !== 'pwsh7Link' && key !== 'enabled') throw new ConfigError(`unknown other key ${JSON.stringify(key)}`)
+  for (const key of Object.keys(raw)) if (key !== 'enabled' && !(OTHER_KEYS as readonly string[]).includes(key)) throw new ConfigError(`unknown other key ${JSON.stringify(key)}`)
   // Absent keeps detection in charge; only a saved boolean counts as an explicit choice.
   const saved = raw.pwsh7Link
-  return { enabled: false, config: { pwsh7Link: typeof saved === 'boolean' ? saved : false },
-    raw: typeof saved === 'boolean' ? { pwsh7Link: saved } : {} }
+  const gate = raw.pwsh7Gate
+  const override = raw.pwsh7OverridePath
+  const savedRaw: Record<string, unknown> = {}
+  if (typeof saved === 'boolean') savedRaw.pwsh7Link = saved
+  if (typeof gate === 'boolean') savedRaw.pwsh7Gate = gate
+  if (typeof override === 'string' && override.trim() !== '') savedRaw.pwsh7OverridePath = override.trim()
+  return { enabled: false, config: {
+    pwsh7Link: typeof saved === 'boolean' ? saved : true,
+    pwsh7Gate: typeof gate === 'boolean' ? gate : true,
+    pwsh7OverridePath: typeof override === 'string' ? override.trim() : '',
+  }, raw: savedRaw }
 }
 
 function tuiState(value: unknown): FeatureState<ActivityConfig> {
@@ -323,5 +334,9 @@ export const Config = settingsConfig(hostConfig, {
   // paths and the credential fence stay YAML-only by design.
   panel: { type: 'object', dict: { enabled: boolean('Capture OPS activity for developer diagnosis.') } },
   tui: { type: 'object', dict: { enabled: boolean('Link OPS into dsh-tui when both plugins are installed.') } },
-  other: { type: 'object', dict: { pwsh7Link: boolean('With dsh-win-pwsh7, keep the host pwsh visible so the plugin can point it at pwsh 7.') } },
+  other: { type: 'object', dict: {
+    pwsh7Link: boolean('With built-in PowerShell 7, keep the host pwsh visible so it can be pointed at pwsh 7.'),
+    pwsh7Gate: boolean('Gate the host pwsh tool until PowerShell 7 is the effective runtime (Windows only).'),
+    pwsh7OverridePath: editable('string', 'Explicit pwsh.exe path for the built-in PowerShell 7 runtime. Empty means automatic detection.'),
+  } },
 })

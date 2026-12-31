@@ -9,6 +9,7 @@ import type { RuntimeProcessRunner } from './runtime-actions.js'
 import { RUNTIME_DESCRIPTORS } from './runtime-contract.js'
 import { WizardActions } from './wizard-actions.js'
 import type { DefaultPresetResult } from './runtime-contract.js'
+import type { Pwsh7Controller } from '../pwsh7/mount.js'
 
 declare module '@deepseek-ai/cordis' { interface Context { opsSettings: RuntimeActions } }
 export function runtimeProcessRunner(subprocess: Pick<SubprocessRuntime, 'spawn'>, env: NodeJS.ProcessEnv = process.env): RuntimeProcessRunner {
@@ -44,13 +45,14 @@ async function restoreRow(owner: Context | undefined, revision: number): Promise
 }
 
 export function mountRuntimeSettings(root: Context, options: { owner?: Context; config?: () => unknown;
-  applyDefaultPreset?: () => Promise<DefaultPresetResult> } = {}): void {
+  applyDefaultPreset?: () => Promise<DefaultPresetResult>; pwsh7?: Pwsh7Controller } = {}): void {
   root.inject(['typert', 'subprocess'], ctx => {
     // The wizard needs the live context (model, tool and settings services) plus the
     // composed row config, so it is built here rather than inside the shell actions.
     const wizard = new WizardActions({ context: ctx, ...(options.config === undefined ? {} : { config: options.config }) })
     const service = new RuntimeActions({ run: runtimeProcessRunner(ctx.subprocess), wizard,
-      config: options.config, applyDefaultPreset: options.applyDefaultPreset, restore: revision => restoreRow(options.owner, revision) })
+      config: options.config, applyDefaultPreset: options.applyDefaultPreset, restore: revision => restoreRow(options.owner, revision),
+      pwsh7: options.pwsh7 })
     ctx.provide('opsSettings', service)
     ctx.typert.register({ package: 'dsh-ops', face: 'host', schemas: [], model: { services: [], events: [], objects: [] }, invocations: RUNTIME_DESCRIPTORS })
     ctx.effect(() => () => service.dispose(), 'dsh-ops: runtime settings actions')

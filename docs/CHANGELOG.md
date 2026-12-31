@@ -7,6 +7,11 @@ this package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.6.0] — [release notes](release-notes/v0.6.0.md)
+
+- Merge the former `dsh-win-pwsh7` companion into this package: the built-in Windows runtime adds the `pwsh7_status` and `pwsh7_install` tools plus a gate (`other.pwsh7Gate`, default on) that blocks the host `pwsh` tool until PowerShell 7 is the proven effective runtime, and an optional `other.pwsh7OverridePath` pin. `other.pwsh7Link` now defaults on; the settings page drops the companion-install flow and shows the built-in gate and path instead. Uninstall any separate `dsh-win-pwsh7` plugin to avoid duplicate management.
+- 将原 `dsh-win-pwsh7` 伴侣插件并入本包：内置 Windows 运行时新增 `pwsh7_status`、`pwsh7_install` 工具及门禁（`other.pwsh7Gate`，默认开启），在确认 PowerShell 7 为实际运行环境前阻止宿主 `pwsh` 工具，并支持可选的 `other.pwsh7OverridePath` 固定路径。`other.pwsh7Link` 现默认开启；设置页移除 companion 安装流程，改为显示内置门禁与路径。若仍单独安装 `dsh-win-pwsh7` 请卸载，避免重复管理。
+
 - Fix `ops-ptc` prompt behavior and missing official tool capabilities: regenerate the preset fragment from the installed 0.4.0-rc.1 upstream (restoring `progress-updates` and flattened delegation rows), restore official jobs, schedule, web, document, plugin-manager and `read_image` capabilities, exempt them from the strict directory lock, and use the real subagent-control and model-discovery tool names (`list_agents`, `send_message`, `wait_agent`, `list_subagent_models`) so they stay visible. Exclude these always-visible official tools from the Organize tools wizard's pending suggestions.
 - 修复 `ops-ptc` 的行为提示与官方工具缺口：从已安装的 0.4.0-rc.1 上游重新生成预设片段（补回 `progress-updates` 与扁平化的委派行），恢复 jobs、schedule、web、document、plugin manager 与 `read_image` 官方能力并在严格目录锁中放行，同时改用真实子代理控制与模型发现工具名（`list_agents`、`send_message`、`wait_agent`、`list_subagent_models`），避免被目录锁误藏；并在「整理工具」向导的待整理建议中排除这些默认可见工具。
 

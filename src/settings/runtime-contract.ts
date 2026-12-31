@@ -3,6 +3,7 @@ import { parseMaintenance, type MaintenanceReport, type MaintenanceRequest } fro
 import type { InvocationDescriptor, RemoteResult, TypertCodec } from '../host/types.js'
 import { parseWizardChoice, parseWizardDecision, parseWizardPinRequest } from './wizard-contract.js'
 import type { WizardRemote } from './wizard-contract.js'
+import type { Pwsh7Snapshot } from '../pwsh7/mount.js'
 export const RUNTIME_ACTIONS = ['install-bash', 'remove-bash', 'upgrade-pwsh'] as const
 export type RuntimeAction = typeof RUNTIME_ACTIONS[number]
 /** The executors an operator may choose: the packaged Niubash rung, or a Git Bash/MSYS executable. */
@@ -50,6 +51,8 @@ export interface RuntimeSnapshot {
   managed: ManagedBashView[]
   powerShell: { supported: boolean; guidance: string; unavailable?: string; version?: string }
   companion?: string
+  /** The built-in PowerShell 7 runtime state. */
+  pwsh7?: Pwsh7Snapshot
 }
 /** The operator's choice, resolved by the host before anything is written. */
 export interface RuntimeSelection {
@@ -83,6 +86,10 @@ export interface RuntimeRemote extends WizardRemote {
   /** One operator click: make the OPS (PTC) preset the default for new sessions. */
   applyDefaultPreset(): Promise<RemoteResult<DefaultPresetResult>>
   restoreConfig(revision: number): Promise<RemoteResult<boolean>>
+  /** Re-detect the built-in PowerShell 7 runtime and return its fresh state. */
+  pwsh7Status(): Promise<RemoteResult<Pwsh7Snapshot>>
+  /** The full human-readable PowerShell 7 report, matching the pwsh7_status tool. */
+  pwsh7Report(): Promise<RemoteResult<string>>
 }
 
 /**
@@ -146,6 +153,8 @@ export const RUNTIME_DESCRIPTORS: readonly InvocationDescriptor[] = Object.freez
   method('installProgress', { wire: 'id', codec: codec('RuntimePlanId', planId) }),
   method('execute', { wire: 'id', codec: codec('RuntimePlanId', planId) }, true),
   method('applyDefaultPreset'),
+  method('pwsh7Status'),
+  method('pwsh7Report'),
   method('restoreConfig', { wire: 'revision', codec: codec('OpsSettingsRevision', value => {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Expected an OPS settings revision')
     return value

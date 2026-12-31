@@ -23,7 +23,9 @@ Plugin authors can also mount the [public integration API](integration-api.md) i
 | `discovery` | Enabled; default built-in Native pool, maxResults 3, no always-loaded selections |
 | `panel`, `tui` | Disabled by default; opt-in capture and read-only sidebar |
 | `resultCache` | Enabled; sweeps idle result-cache roots at start-up and after the last owner unloads. `maxRoots`/`maxTotalBytes` default 0 (report only), `maxAgeMs` defaults to 3600000 (idle grace), `sweepEnabled` defaults true |
-| `other.pwsh7Link` | When absent follows companion detection; saved boolean wins |
+| `other.pwsh7Link` | Default true; keeps the host `pwsh` tool visible for the built-in PowerShell 7 runtime. A saved boolean wins |
+| `other.pwsh7Gate` | Default true; Windows only: blocks the host `pwsh` tool until PowerShell 7 is the effective runtime, and adds the `pwsh7_status` / `pwsh7_install` tools |
+| `other.pwsh7OverridePath` | YAML-only, empty by default; explicit `pwsh.exe` path for the built-in PowerShell 7 runtime (empty means automatic detection) |
 | `disk` | Read-only ownership report; `status.includeRepository` false and `status.maxEntries` 5000 by default; the `retention` block is a validated contract only (no eviction in this release) |
 
 `disk.status.*` and the reserved `disk.retention.*` keys are YAML-only. See [Disk and cache](disk-and-cache.md) for
@@ -35,12 +37,21 @@ independent of dynamic loading. Minimal retains its intentionally non-resident d
 consumer for `minimal` can select a different profile. Bash has an independent publication switch.
 File replacement and Windows host-PowerShell hiding are independent.
 
-Bundle switches apply an AND gate and preserve each consumer's saved intent. Companion linkage
-forces every row-managed `hidePwsh` off, keeping the host shell available to `dsh-win-pwsh7`.
-An unsaved linkage means untouched: saving another switch never turns detection into a stored
-value, while flipping the link itself is always written (on or off). Detection reads the profile
-that installed this package, so it also answers in the host process, where no `DSH_PROFILE_DIR` is
-set.
+Bundle switches apply an AND gate and preserve each consumer's saved intent. PowerShell 7 linkage
+forces every row-managed `hidePwsh` off, keeping the host `pwsh` surface visible to the built-in
+runtime's gate; explicit off wins. The link defaults on because the former `dsh-win-pwsh7`
+companion is now built into this package, so no separate companion plugin is installed. If an
+older profile still has the external companion, uninstall it to avoid two managers for the same
+`pwsh` tool.
+
+The built-in PowerShell 7 runtime is Windows only. With `other.pwsh7Gate` on, calls to the host
+`pwsh` tool are blocked while detection is pending, no PowerShell 7 is found, or the effective
+runtime is still Windows PowerShell 5.1 / an unknown path; the model is told to run
+`pwsh7_status` for the exact profile patch or `pwsh7_install` for the Microsoft Store UI install.
+`pwsh7_install` needs the user's explicit confirmation that no VPN is active and can be cancelled
+like any background job. Turning the gate off restores plain host `pwsh` behaviour; it does not
+uninstall PowerShell or edit the host executor. `other.pwsh7OverridePath` pins a custom
+`pwsh.exe`; leave it empty to detect automatically.
 These are publication choices, not filesystem permissions. No switch bypasses host authorization.
 
 **The default agent preset is an action, not a switch.** The detail page's **Make OPS (PTC) the default** button
@@ -53,7 +64,7 @@ and it now has no effect. It changes no tool publication surface or permission.
 
 Saves use exact nested paths and the revision read by the page. Unchanged fields are not written;
 conflicts retain the draft. Reset reloads current saved values. The runtime status section shows
-actual host platform, managed/Git Bash, PowerShell and companion facts. Installation/removal needs
+actual host platform, managed/Git Bash, PowerShell and the built-in PowerShell 7 gate and path. Installation/removal needs
 a preview and explicit execution; configuration saves do not deploy binaries or alter PATH.
 
 **Reset all OPS settings** is separate from **Reset** (discard the draft). After confirmation it restores the inherited `dsh-ops` row in the current configuration layer, including custom presets, YAML-only settings and catalog bindings. Inherited values can re-enable tools. This does not delete catalogs or change installed runtimes, the host default preset, sessions or other plugins. If the revision changes, reload and review before confirming again.

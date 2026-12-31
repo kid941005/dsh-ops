@@ -53,7 +53,19 @@ export function useRuntime(api: RuntimeRemote): RuntimeState {
     try {
       const response = await api.snapshot()
       if (!mounted.current || current !== epoch.current) return
-      if (response.ok) { setSnapshot(response.value); setAt(new Date().toLocaleTimeString()); if (clearMessage) setMessage('') }
+      if (response.ok) {
+        let value = response.value
+        // The snapshot is synchronous; re-run the built-in PowerShell 7 gate first so the
+        // page's redetect button reports a fresh resolution rather than a stale cache.
+        if (value.platform === 'win32' && typeof api.pwsh7Status === 'function') {
+          try {
+            const refreshed = await api.pwsh7Status()
+            if (!mounted.current || current !== epoch.current) return
+            if (refreshed.ok) value = { ...value, pwsh7: refreshed.value }
+          } catch { /* keep the gate from the snapshot */ }
+        }
+        setSnapshot(value); setAt(new Date().toLocaleTimeString()); if (clearMessage) setMessage('')
+      }
       else { setSnapshot(undefined); setMessage(response.error.message) }
     } catch (error) { if (mounted.current && current === epoch.current) setMessage(errorText(error)) }
     finally { if (mounted.current && current === epoch.current) setRefreshing(false) }

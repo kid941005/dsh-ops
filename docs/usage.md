@@ -217,6 +217,8 @@ Only `--yes` executes WinGet; `--dry-run` always previews. The action uses the e
 
 Restart DSH after successful installation so the host probes its executor again. An explicit host `pwshPath` remains authoritative: review it in host settings if it points elsewhere. A `no-update` result means WinGet found no applicable update for this package, not that every custom PowerShell copy is current. Cancellation after the installer starts has unknown effects; check the standard installation before retrying. The older `provision-shells --pwsh` command remains an explicit compatibility download, but OPS does not activate its copy automatically.
 
+OPS also embeds the former `dsh-win-pwsh7` companion as a built-in Windows runtime. With `other.pwsh7Gate` on (the default), the model's host `pwsh` tool is blocked until PowerShell 7 is proven to be the effective runtime, so it cannot silently fall back to Windows PowerShell 5.1. The model can call `pwsh7_status` for the exact profile patch or `pwsh7_install` to install from Microsoft Store (it asks the user to confirm no VPN is active first). Set `other.pwsh7OverridePath` to pin a custom `pwsh.exe`, or turn the gate off to restore the host tool's default behaviour. If the separate `dsh-win-pwsh7` plugin is still installed, remove it to avoid duplicate management.
+
 ## Command-line interface
 
 ```console

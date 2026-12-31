@@ -14,6 +14,7 @@ import { resolveShells } from '../shells.js'
 import { bashEngine, gitBashCandidates, managedBashInventory, removeManagedBash, selectBashRuntime } from '../shells/manager.js'
 import { hostPwshUpgradePlan, upgradeHostPwsh, hostPwshVersion } from '../shells/pwsh-upgrade.js'
 import { companionVersion } from './companion.js'
+import type { Pwsh7Controller, Pwsh7Snapshot } from '../pwsh7/mount.js'
 import { effectiveMode, resolveMergedConfig } from './merged.js'
 import type { UpgradeProcessResult } from '../shells/pwsh-upgrade.js'
 import { parseAction, parseSelection } from './runtime-contract.js'
@@ -36,6 +37,8 @@ export interface RuntimeActionOptions {
   /** The catalog wizard; absent in fixtures that only exercise the shell actions. */
   wizard?: WizardActions
   restore?: (revision: number) => Promise<boolean>
+  /** The built-in PowerShell 7 runtime controller; absent in fixtures without it. */
+  pwsh7?: Pwsh7Controller
 }
 type Preview = Omit<RuntimePlan, 'id'>
 const failure = (status: RuntimeResult['status'], message: string, effectState: RuntimeResult['effectState'] = 'none'): RuntimeResult => ({ status, message, effectState })
@@ -43,8 +46,8 @@ const digest = (value: unknown): string => createHash('sha256').update(JSON.stri
 
 export class RuntimeActions {
   readonly typertRemote: TypertGatewayBinding<this> = Object.freeze({ service: this, serviceKey: 'opsSettings', namespace: 'opsSettings' })
-  private readonly options: Required<Omit<RuntimeActionOptions, 'run' | 'config' | 'applyDefaultPreset' | 'wizard' | 'restore'>>
-    & Pick<RuntimeActionOptions, 'run' | 'config' | 'applyDefaultPreset' | 'wizard' | 'restore'>
+  private readonly options: Required<Omit<RuntimeActionOptions, 'run' | 'config' | 'applyDefaultPreset' | 'wizard' | 'restore' | 'pwsh7'>>
+    & Pick<RuntimeActionOptions, 'run' | 'config' | 'applyDefaultPreset' | 'wizard' | 'restore' | 'pwsh7'>
   private readonly plans = new Map<string, { action: RuntimeAction; fingerprint: string; expires: number }>()
   private readonly lifetime = new AbortController()
   private busy = false
@@ -59,6 +62,20 @@ export class RuntimeActions {
     this.busy = true
     try { return await wizard.withReset(this.options.restore, revision) }
     finally { this.busy = false }
+  }
+
+  /** Re-detect the built-in PowerShell 7 runtime and return its fresh snapshot. */
+  async pwsh7Status(): Promise<Pwsh7Snapshot> {
+    const pwsh7 = this.options.pwsh7
+    if (pwsh7 === undefined) return { platform: this.options.platform, enabled: false, overridePath: '', gate: { state: 'unknown', source: 'unknown', reasonCode: 'detecting', at: 0 }, runtimeNote: '', installFailures: 0 }
+    await pwsh7.refresh()
+    return pwsh7.snapshot()
+  }
+
+  /** The full report, matching the pwsh7_status tool. */
+  async pwsh7Report(): Promise<string> {
+    const pwsh7 = this.options.pwsh7
+    return pwsh7 === undefined ? 'The built-in PowerShell 7 runtime is not mounted.' : pwsh7.report()
   }
 
   /** Read-only target for the official PTC session draft. */
@@ -125,6 +142,7 @@ export class RuntimeActions {
     return { platform: this.options.platform, ...(bash === undefined ? {} : { bash }), modes,
       git: gitBashCandidates(this.options), managed: managedBashInventory(this.options),
       ...(companionVersion(this.options) === undefined ? {} : { companion: companionVersion(this.options) }),
+      ...(this.options.pwsh7 === undefined ? {} : { pwsh7: this.options.pwsh7.snapshot() }),
       powerShell: { supported: powerShell.supported, guidance: powerShell.guidance,
         ...(powerShell.unavailable ? { unavailable: powerShell.unavailable } : {}),
         ...(hostPwshVersion(this.options) === undefined ? {} : { version: hostPwshVersion(this.options) }) } }
@@ -137,8 +155,7 @@ export class RuntimeActions {
   private modeViews(): ModeBashView[] {
     let merged
     try { merged = resolveMergedConfig(this.options.config?.()) } catch { merged = resolveMergedConfig({}) }
-    const linked = typeof merged.other.raw?.pwsh7Link === 'boolean' ? merged.other.raw.pwsh7Link
-      : companionVersion({ sweep: false }) !== undefined
+    const linked = typeof merged.other.raw?.pwsh7Link === 'boolean' ? merged.other.raw.pwsh7Link : true
     return MODE_IDS.filter(id => MODE_PLANS[id].shell).map(id => {
       const state = merged[id]
       try {

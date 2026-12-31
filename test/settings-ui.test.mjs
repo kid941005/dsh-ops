@@ -81,14 +81,14 @@ await test('the page saves only changed switches with the host revision, then re
     const initialMounts = mounts
     await click(switchIn(group(view.container, en.groupGlobal), en.hideOfficialTools))
     await expand(view.container, en.featureStandard)
-    await click(switchIn(group(view.container, en.featureStandard), en.swHidePwsh))
+    await click(switchIn(group(view.container, en.featureStandard), en.swResidentTools))
     await click(button(view.container, en.save))
     await act(async () => { await pending })
     assert.equal(observed.global.hideOfficialTools, false)
-    assert.equal(observed.standard.hidePwsh, false)
+    assert.equal(observed.standard.residentTools, false)
     assert.deepEqual(writes[0], [
       { op: 'set', path: ['global', 'hideOfficialTools'], value: false },
-      { op: 'set', path: ['standard', 'hidePwsh'], value: false },
+      { op: 'set', path: ['standard', 'residentTools'], value: false },
     ], 'untouched switches are not written')
     assert.equal(mounts, initialMounts + 1)
     assert.equal(revisions.length, 1)
@@ -606,22 +606,17 @@ await test('the status section renders only for a live row or a live bundle', as
     } finally { await view.close() }
   }
 })
-await test('the companion install previews the resolved version before running', async () => {
-  const calls = []
-  const api = defaultApi()
-  const plugins = {
-    listPlugins: async () => [],
-    inspect: async spec => { calls.push(['inspect', spec]); return { status: 'accepted', version: '2.3.2' } },
-    installBundle: async spec => { calls.push(['install', spec]); return { status: 'completed' } },
-  }
-  const view = await mount(DiagnosticsSection, { subject: bundleSubject, t, api, plugins })
+await test('the status card reports the built-in PowerShell 7 gate and override path', async () => {
+  const gate = { platform: 'win32', enabled: true, overridePath: 'C:/pwsh/pwsh.exe',
+    gate: { state: 'allow', version: '7.7.1', path: 'C:/pwsh/pwsh.exe', source: 'shell', reasonCode: 'ok', at: Date.now() },
+    runtimeNote: '', installFailures: 0 }
+  const api = { ...defaultApi(), pwsh7Status: async () => ok(gate), snapshot: async () => ok({ ...snapshot, pwsh7: gate }) }
+  const view = await mount(DiagnosticsSection, { subject: bundleSubject, t, api })
   try {
-    await click(view.container.querySelector(`[aria-label="${en.installPwsh7}"]`))
-    assert.deepEqual(calls, [['inspect', 'dsh-win-pwsh7']])
-    assert.match(view.container.textContent, /2\.3\.2/)
-    await click(button(view.container, en.execute))
-    assert.deepEqual(calls, [['inspect', 'dsh-win-pwsh7'], ['install', 'dsh-win-pwsh7']])
-    assert.match(view.container.textContent, new RegExp(en.pwsh7Installed.slice(0, 12)))
+    assert.match(view.container.textContent, new RegExp(en.statusPwsh7))
+    assert.match(view.container.textContent, /7\.7\.1/)
+    assert.match(view.container.textContent, /C:\/pwsh\/pwsh\.exe/)
+    assert.equal(view.container.querySelector(`[aria-label="${en.installPwsh7}"]`), null, 'the companion installer UI is retired')
   } finally { await view.close() }
 })
 

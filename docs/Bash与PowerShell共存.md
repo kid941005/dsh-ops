@@ -9,7 +9,11 @@ English: [Bash and PowerShell coexistence](shell-coexistence.md).
 - 内置 preset 默认开启 Bash 配置；Windows 上各内置模式可发布 Bash，POSIX 上只有 `ops-ptc` 发布 `ops_bash`。自定义 preset 的 `hidePwsh` 仍默认关闭，不随 `replaceOfficial` 文件工具设置推导。
 - `global.hidePwsh` 仍默认开启，但只是允许隐藏的总闸。只有 preset 的隐藏开关开启、总闸允许、Windows 当前 Agent 确实可调用 Bash 且未开启 pwsh7 联动时，才隐藏 `pwsh` 和 `pwsh_persistent`。`ops-ptc` 丢弃上游的 `tool-bash`/`tool-pwsh` 行并发布自己的 `ops_bash`；它的 PTC 作用域锁隐藏继承的非 OPS 工具，因此这套 `hidePwsh` 替换逻辑不适用于它。
 - 旧配置中显式保存的 `hidePwsh: false` 或 `true` 均被尊重，不静默迁移；总闸显式关闭可阻止隐藏。Bash 路径缺失或权限/宿主服务使 Bash 无法发布时，保留官方 PowerShell fallback；同时提示词会明确说明该槽位不可用并引用解析的 `source` 与 `detail`（含部署侧修复办法），而不是留下一个空段落让模型以为这里本该没有 Bash。
-- `other.pwsh7Link` 开启时保留官方 `pwsh`，让 `dsh-win-pwsh7` 继续管理其 PowerShell 版本。未保存此开关时仍按既有规则检测 companion；显式开/关优先，不要求安装 companion 才能共存。OPS 不修改第三方插件、安装顺序或 profile。
+- `other.pwsh7Link` 默认开启，保留官方 `pwsh` 供内置 PowerShell 7 运行时接管，门禁由 `other.pwsh7Gate` 控制；显式关闭优先。原 `dsh-win-pwsh7` 伴侣插件已并入本包，不再需要单独安装 companion；旧 profile 若仍装有外部版本请卸载，避免两个插件同时管理同一个 `pwsh` 工具。OPS 不修改第三方插件、安装顺序或 profile。
+
+## 内置 PowerShell 7 运行时
+
+Windows 上 OPS 已内置原 `dsh-win-pwsh7` 的 PowerShell 7 监管能力。门禁开启时，在探测确认实际运行时为 PowerShell 7（普通 `pwsh.exe` 或版本稳定的 Store 家族别名）之前，宿主 `pwsh` 工具调用会被拒绝，绝不静默回退到 Windows PowerShell 5.1。模型可用 `pwsh7_status` 获取精确的 profile 配置补丁，或用 `pwsh7_install` 通过 UI Automation 打开 Microsoft Store 并点击安装；安装前会先确认当前无 VPN，且作为后台任务运行。`other.pwsh7OverridePath` 可固定自定义 `pwsh.exe` 路径。关闭 `other.pwsh7Gate` 即恢复宿主 `pwsh` 的默认行为，不卸载任何东西。该运行时仅限 Windows，其它平台不注册工具或提示。
 
 ## 提示词与执行契约
 

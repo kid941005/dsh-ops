@@ -145,8 +145,6 @@ async function withSettings(options, body) {
   }
 }
 
-const companion = container => [...container.querySelectorAll('dt')]
-  .find(node => node.textContent === en.pwsh7Plugin)?.nextElementSibling
 const installButton = container => container.querySelector('[aria-label="' + en.installPwsh7 + '"]')
 
 await test('the retired remote.dsh-ops key is never consulted', () => withSettings(
@@ -160,7 +158,7 @@ await test('the retired remote.dsh-ops key is never consulted', () => withSettin
     assert.equal(dshOps.calls, 0, 'a package-name alias must not be read')
   }))
 
-await test('a peer without plugin-list access gets no installer and sends no call', async () => {
+await test('the settings bundle never subscribes to the retired plugin-manager installer', async () => {
   const gate = createGate(false)
   const calls = []
   const installer = {
@@ -168,46 +166,39 @@ await test('a peer without plugin-list access gets no installer and sends no cal
     async installBundle() { calls.push('installBundle'); return { application: 'applied' } },
   }
   await withSettings({ access: gate, installer }, async ({ container }) => {
-    assert.deepEqual(gate.actions, ['pluginManager/listPlugins'])
+    assert.deepEqual(gate.actions, [], 'the built-in runtime needs no plugin list permission')
     assert.equal(calls.length, 0)
-    assert.equal(companion(container).textContent, en.pwsh7Unknown)
     assert.equal(installButton(container), null)
-    // A grant installs the subscription and the page reads the inventory once.
+    assert.ok([...container.querySelectorAll('dt')].some(node => node.textContent === en.statusPwsh7))
+    // A later grant changes nothing: there is no companion installer to mount.
     await act(async () => { gate.allow(); await settle() })
-    assert.ok(calls.length >= 1)
-    assert.match(companion(container).textContent, /^Not installed/u)
-    assert.ok(installButton(container))
-    // A withdrawal disposes it again: the page publishes no installer and can
-    // never send another plugin-manager call.
-    const before = calls.length
-    await act(async () => { gate.deny(); await settle() })
-    assert.equal(companion(container).textContent, en.pwsh7Unknown)
     assert.equal(installButton(container), null)
-    await act(settle)
-    assert.equal(calls.length, before, 'a denied peer sends no further calls')
+    assert.equal(calls.length, 0)
+    assert.ok([...container.querySelectorAll('dt')].some(node => node.textContent === en.statusPwsh7))
   })
 })
 
-await test('a permitted peer keeps the companion install path', async () => {
+await test('a permitted peer still keeps the built-in path without an installer', async () => {
   const gate = createGate(true)
-  let installArgs
+  const calls = []
   const installer = {
-    async listPlugins() { return ok([]) },
-    async installBundle(...args) { installArgs = args; return { application: 'applied' } },
+    async listPlugins() { calls.push('listPlugins'); return ok([]) },
+    async installBundle() { calls.push('installBundle'); return { application: 'applied' } },
   }
   await withSettings({ access: gate, installer }, async ({ container }) => {
-    await act(async () => installButton(container).click())
-    await act(async () => container.querySelector('.ops-preview .ops-primary').click())
-    assert.deepEqual(installArgs, ['dsh-win-pwsh7', {}])
-    assert.ok([...container.querySelectorAll('[role=status]')].some(node => node.textContent === en.pwsh7Installed))
+    await act(settle)
+    assert.deepEqual(gate.actions, [])
+    assert.equal(calls.length, 0)
+    assert.equal(installButton(container), null)
+    assert.ok([...container.querySelectorAll('dt')].some(node => node.textContent === en.statusPwsh7Path))
   })
 })
 
-await test('a host with no access gate still binds the installer', () => withSettings(
-  { installer: { async listPlugins() { return ok([]) }, async installBundle() { return { application: 'applied' } } } },
+await test('a host with no access gate still renders the built-in status card', () => withSettings(
+  { installer: { async listPlugins() { throw new Error('Unexpected list'); }, async installBundle() { throw new Error('Unexpected install') } } },
   async ({ container }) => {
-    assert.match(companion(container).textContent, /^Not installed/u)
-    assert.ok(installButton(container))
+    assert.equal(installButton(container), null)
+    assert.ok([...container.querySelectorAll('dt')].some(node => node.textContent === en.statusPwsh7))
   }))
 
 dom.window.close()

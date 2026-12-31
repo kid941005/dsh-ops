@@ -9,7 +9,7 @@ import { mountIntegration, mountModeDiagnostics } from './integration/index.js'
 import { gateConsumer } from './assembly/gates.js'
 import { resolveIntegrationConfig } from './assembly/options.js'
 import { mountRuntimeSettings } from './settings/runtime-host.js'
-import { companionVersion } from './settings/companion.js'
+import { mountPwsh7, Pwsh7Controller, readPwsh7Settings } from './pwsh7/mount.js'
 import * as panelModule from './ui/panel/mount.js'
 import * as tuiModule from './ui/tui/mount.js'
 import * as downloadGuardModule from './download-guard/mount.js'
@@ -35,6 +35,9 @@ export async function apply(root: Context, rawConfig: unknown): Promise<void> {
   void warmupBundledNiubash()
   const config = resolveMergedConfig(rawConfig)
   const host = root
+  // The built-in PowerShell 7 runtime replaces the external companion: linked defaults
+  // to on so presets keep the host pwsh visible for the gate to supervise.
+  const pwsh7 = new Pwsh7Controller(() => readPwsh7Settings(rawConfig))
   const mount = async (module: { apply(...args: unknown[]): unknown }, state: { enabled: boolean; raw?: Record<string, unknown>; config: unknown }, slice?: Record<string, unknown>): Promise<void> => {
     if (!state.enabled) return
     const payload = slice ?? state.raw ?? state.config
@@ -64,13 +67,15 @@ export async function apply(root: Context, rawConfig: unknown): Promise<void> {
   })
   beginMergedRow()
   try {
+    await host.plugin({ name: 'dsh-ops/pwsh7', inject: ['tools', 'systemPrompt'],
+      apply: (ctx: Context) => mountPwsh7(ctx, pwsh7) } as any)
     // The browser half mounts its `opsSettings` remote; the legacy shell row used
     // to provide that seam, so the merged row owns it now.
     await host.plugin({ name: 'dsh-ops/runtime-settings',
-      apply: (ctx: Context) => mountRuntimeSettings(ctx, { owner: root, config: () => rawConfig, applyDefaultPreset: () => preset.applyDefault() }) })
+      apply: (ctx: Context) => mountRuntimeSettings(ctx, { owner: root, config: () => rawConfig, applyDefaultPreset: () => preset.applyDefault(), pwsh7 }) })
     for (const mode of MODE_IDS) {
       const state = config[mode]
-      const effective = resolveModeConfig(effectiveMode(state, config.global, typeof config.other.raw?.pwsh7Link === 'boolean' ? config.other.raw.pwsh7Link : companionVersion({ sweep: false }) !== undefined), mode)
+      const effective = resolveModeConfig(effectiveMode(state, config.global, typeof config.other.raw?.pwsh7Link === 'boolean' ? config.other.raw.pwsh7Link : true), mode)
       await host.plugin({ name: `dsh-ops/consumer-${mode}`, async apply(ctx: Context) {
         applyResolvedMode(ctx, effective, mode, { enabled: state.enabled,
           discovery: { ...config.discovery.config, enabled: config.discovery.enabled },
@@ -86,7 +91,7 @@ export async function apply(root: Context, rawConfig: unknown): Promise<void> {
     for (const row of Object.values(config.presets)) {
       const options = row.options
       const resolved = resolveIntegrationConfig(options)
-      const linked = typeof config.other.raw?.pwsh7Link === 'boolean' ? config.other.raw.pwsh7Link : companionVersion({ sweep: false }) !== undefined
+      const linked = typeof config.other.raw?.pwsh7Link === 'boolean' ? config.other.raw.pwsh7Link : true
       const effective = gateConsumer(resolved, config.global, linked)
       await host.plugin({ name: `dsh-ops/custom-${resolved.preset}`, apply(ctx: Context) { return mountIntegration(ctx, effective) } })
     }

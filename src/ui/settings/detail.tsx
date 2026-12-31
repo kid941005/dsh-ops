@@ -18,45 +18,6 @@ import type { Translator } from './locales.js'
 
 /** This plugin's package name; the detail slot is mounted for every plugin. */
 const PACKAGE = 'dsh-ops'
-/** The companion plugin this page can install; the only spec it is allowed to pass. */
-const PWSH7 = 'dsh-win-pwsh7'
-
-/**
- * The host installer surface this page uses (a subset of `pluginManager`).
- *
- * Upstream exports no type under this name: the Host's contract lives in the
- * generated `@deepseek-ai/dsh-plugin-manager/remote` declarations and in the
- * `PluginManager` implementation, and neither is a browser-safe value this
- * bundle may import. The members below are the endpoints this page calls, in
- * the Host's argument order, so a shape change fails here instead of at
- * runtime. `inspect` is optional because only the version preview uses it.
- */
-export interface PluginInstaller {
-  listPlugins(): Promise<unknown>
-  /** The host requires the options object as a second argument, even when empty. */
-  installBundle(spec: string, options?: Record<string, unknown>): Promise<unknown>
-  /** Optional: resolve the spec first, so the preview can name the version. */
-  inspect?(spec: string, options: { registry?: string }, signal: AbortSignal): Promise<unknown>
-}
-
-type CompanionStatus = { state: 'unknown' | 'absent' } | { state: 'present'; version?: string }
-
-/** Read the Host's listPlugins response used by both settings views. */
-export function companionStatus(result: unknown): CompanionStatus {
-  const reply = result as { ok?: boolean; value?: unknown } | null | undefined
-  const rows = Array.isArray(result) ? result : reply?.ok === true ? reply.value : undefined
-  if (!Array.isArray(rows)) return { state: 'unknown' }
-  let complete = true
-  for (const row of rows) {
-    // The Loader imports moduleName. Profile authors choose their own entry and patch IDs.
-    if (typeof row?.moduleName !== 'string' || row.moduleName === '') { complete = false; continue }
-    if (row.moduleName === PWSH7 || row.moduleName.startsWith(PWSH7 + '/')) {
-      return { state: 'present', version: typeof row.version === 'string' ? row.version : undefined }
-    }
-  }
-  return { state: complete ? 'absent' : 'unknown' }
-}
-
 /** One labelled fact of the status card. */
 export interface StatusFact { readonly label: string; readonly value: string }
 /** The status card content, derived from a snapshot alone. */
@@ -125,8 +86,22 @@ export function statusView(snapshot: RuntimeSnapshot | undefined, t: Translator)
     { label: t('statusPwsh'), value: snapshot.powerShell.supported
       ? `${t('statusPwshReady')}${snapshot.powerShell.version === undefined ? '' : `（${snapshot.powerShell.version}）`}`
       : planLine(snapshot.powerShell.unavailable ?? none(t), t) },
+    { label: t('statusPwsh7'), value: pwsh7Status(snapshot, t) },
+    { label: t('statusPwsh7Path'), value: snapshot.pwsh7?.overridePath?.trim() || t('statusPwsh7Auto') },
   ]
   return { summary, facts, note }
+}
+
+/** One sentence stating what the built-in PowerShell 7 gate resolved. */
+function pwsh7Status(snapshot: RuntimeSnapshot, t: Translator): string {
+  const builtin = snapshot.pwsh7
+  if (builtin === undefined) return none(t)
+  if (!builtin.enabled) return t('statusPwsh7Off')
+  if (builtin.gate.state === 'allow') {
+    return `${t('statusPwsh7Allow')}${builtin.gate.version === undefined ? '' : `（${builtin.gate.version}）`}`
+  }
+  if (builtin.gate.state === 'unknown') return t('statusPwsh7Unknown')
+  return `${t('statusPwsh7Blocked')}（${builtin.gate.reasonCode}）`
 }
 
 
@@ -197,12 +172,12 @@ export function hasStatus(subject: PluginDetailProps['subject']): boolean {
  * @param props - the page subject, its translator and the runtime remote.
  * @returns the section, or null on a page it has nothing for.
  */
-export function DiagnosticsSection(props: PluginDetailProps & { t: Translator; api: RuntimeRemote; plugins?: PluginInstaller }) {
-  const { subject, t, api, plugins } = props
+export function DiagnosticsSection(props: PluginDetailProps & { t: Translator; api: RuntimeRemote }) {
+  const { subject, t, api } = props
   if (!hasStatus(subject)) return null
   const enabled = subject.kind === 'bundle' ? subject.pkg.enabled : subject.kind === 'row' ? subject.row.enabled : false
   if (!enabled) return null
-  return <><RuntimeStatus api={api} t={t} plugins={plugins} />
+  return <><RuntimeStatus api={api} t={t} />
     <DefaultPresetCard api={api} t={t} /></>
 }
 
@@ -247,21 +222,9 @@ function DefaultPresetCard({ api, t }: { api: RuntimeRemote; t: Translator }) {
   </section>
 }
 
-function RuntimeStatus({ api, t, plugins }: { api: RuntimeRemote; t: Translator; plugins?: PluginInstaller }) {
+function RuntimeStatus({ api, t }: { api: RuntimeRemote; t: Translator }) {
   const runtime = useRuntime(api)
   const view = statusView(runtime.snapshot, t)
-  const [install, setInstall] = useState<'idle' | 'planned' | 'running' | 'done' | 'failed'>('idle')
-  const [pwshPlan, setPwshPlan] = useState<{ version?: string; reason?: string }>({})
-  const [elapsed, setElapsed] = useState(0)
-  const [installError, setInstallError] = useState('')
-  // installBundle blocks until the host applies it; a ticking line is the only honest
-  // progress signal a page has, and it proves the action is not frozen.
-  useEffect(() => {
-    if (install !== 'running') return
-    setElapsed(0)
-    const timer = setInterval(() => setElapsed(seconds => seconds + 1), 1000)
-    return () => clearInterval(timer)
-  }, [install])
   const [workElapsed, setWorkElapsed] = useState(0)
   useEffect(() => {
     if (!runtime.busy) return
@@ -269,55 +232,6 @@ function RuntimeStatus({ api, t, plugins }: { api: RuntimeRemote; t: Translator;
     const timer = setInterval(() => setWorkElapsed(seconds => seconds + 1), 1000)
     return () => clearInterval(timer)
   }, [runtime.busy])
-  useEffect(() => {
-    if (install !== 'planned') return
-    setPwshPlan({})
-    if (plugins?.inspect === undefined) return
-    const controller = new AbortController()
-    const { signal } = controller
-    const inspect = async (): Promise<void> => {
-      try {
-        const answer = await plugins.inspect!(PWSH7, {}, signal) as { status?: string; version?: string; reason?: string }
-        if (signal.aborted) return
-        setPwshPlan({ ...(typeof answer?.version === 'string' ? { version: answer.version } : {}),
-          ...(answer?.status === 'accepted' || answer?.status === undefined ? {} : { reason: answer.reason ?? answer.status }) })
-      } catch { if (!signal.aborted) setPwshPlan({ reason: t('pwsh7PlanUnknown') }) }
-    }
-    void inspect()
-    return () => controller.abort()
-  }, [install, plugins, t])
-  // The companion plugin's own state: the host's plugin list is the only source.
-  const [companion, setCompanion] = useState<CompanionStatus>({ state: 'unknown' })
-  useEffect(() => {
-    setCompanion({ state: 'unknown' })
-    if (plugins === undefined) return
-    let current = true
-    void Promise.resolve().then(() => plugins.listPlugins()).then(result => {
-      if (current) setCompanion(companionStatus(result))
-    }).catch(() => { if (current) setCompanion({ state: 'unknown' }) })
-    return () => { current = false }
-  }, [plugins])
-  const installPwsh7 = async (): Promise<void> => {
-    if (plugins === undefined) return
-    setInstall('running')
-    try {
-      const result = await plugins.installBundle(PWSH7, {}) as {
-        application?: string; reason?: unknown; message?: unknown
-        error?: { diagnostic?: unknown; code?: unknown; message?: unknown }
-      } | undefined
-      if (result?.application === 'failed' || result?.application === 'cancelled') {
-        const { error } = result
-        const detail = [error?.diagnostic, error?.code, result.reason, error?.message, result.message]
-          .find((value): value is string => typeof value === 'string' && value.trim() !== '')
-        setInstallError(detail ?? '')
-        setInstall('failed'); return
-      }
-      setCompanion({ state: 'present' }); setInstall('done')
-    } catch (error) {
-      setInstallError(error instanceof Error ? error.message : String(error))
-      setInstall('failed')
-    }
-  }
   const owned = runtime.snapshot?.managed.some(entry => entry.owned) === true
   const win32 = runtime.snapshot?.platform === 'win32'
   // The packaged payload is the executor; a `<DSH_HOME>` copy is an optional extra
@@ -348,29 +262,10 @@ function RuntimeStatus({ api, t, plugins }: { api: RuntimeRemote; t: Translator;
                 : <>{managed.map(entry => entry.version).join(', ')}{owned && <button type="button"
                   className="ops-link ops-row-action" disabled={runtime.busy}
                   onClick={() => void runtime.preview('remove-bash')}>{t('removeAction')}</button>}</>}</dd></div>}
-              <div><dt>{t('pwsh7Plugin')}</dt><dd>{companion.state === 'present'
-                ? `${t('pwsh7Present')}（${companion.version?.trim() || runtime.snapshot.companion?.trim() || t('pwsh7VersionUnavailable')}）`
-                : companion.state === 'unknown' ? t('pwsh7Unknown')
-                : <>{t('pwsh7Absent')}{plugins !== undefined && <button type="button" className="ops-link ops-row-action"
-                  aria-label={t('installPwsh7')} onClick={() => setInstall('planned')}>{t('installAction')}</button>}</>}</dd></div></dl>
+            </dl>
             <p className="ops-status-note">{view.note}</p>
           </div>
         </>}
-      {install === 'planned' && <div className="ops-preview" role="region" aria-label={t('preview')}>
-        <ul>
-          <li>{pwshPlan.version === undefined ? t('pwsh7PlanSource') : t('pwsh7PlanVersion', { version: pwshPlan.version })}</li>
-          <li>{t('pwsh7PlanRestart')}</li>
-        </ul>
-        {pwshPlan.reason !== undefined && <p className="ops-note" role="status">{pwshPlan.reason}</p>}
-        <div className="ops-actions">
-          <button type="button" className="ops-primary" disabled={runtime.busy}
-            onClick={() => void installPwsh7()}>{t('execute')}</button>
-          <button type="button" className="ops-text-button" onClick={() => setInstall('idle')}>{t('dismiss')}</button>
-        </div>
-      </div>}
-      {install !== 'idle' && install !== 'planned' && <p className="ops-note" role="status">
-        {install === 'running' ? t('pwsh7Installing', { seconds: elapsed }) : install === 'done' ? t('pwsh7Installed') : `${t('pwsh7Failed')}${installError === '' ? '' : ` ${installError}`}`}
-      </p>}
       {runtime.plan !== undefined && <div className="ops-preview" role="region" aria-label={t('preview')}>
         <p className="ops-status-lead">{t(PLAN_KEYS[runtime.plan.action] ?? PLAN_KEYS['install-bash'])}</p>
         <ul>{runtime.plan.details.map((line, index) => <li key={index}>{planLine(line, t)}</li>)}</ul>

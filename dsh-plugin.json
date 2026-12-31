@@ -3,7 +3,7 @@
   "manifestVersion": "0.15",
   "id": "dsh-ops.native",
   "name": "dsh-ops",
-  "version": "0.5.13",
+  "version": "0.6.0",
   "license": "MIT",
   "facets": {
     "host": {
@@ -41,7 +41,7 @@
       {
         "icon": "./docs/assets/icon.png",
         "title": "dsh-ops",
-        "description": "Provides optional Bash and native Rust tools for DSH to improve token efficiency; PowerShell remains host-managed",
+        "description": "Provides optional Bash, native Rust tools and a built-in Windows PowerShell 7 runtime gate for DSH to improve token efficiency",
         "locales": [
           "locale/en.json",
           "locale/zh.json"

@@ -19,6 +19,13 @@
           hidePwsh: true
           hideOfficialTools: true
           dynamicTools: true
+        # Built-in PowerShell 7 runtime: the companion plugin is now absorbed. The
+        # link flag keeps the host pwsh tool visible for dsh-ops' own gate; gate
+        # blocks pwsh until PowerShell 7 is effective; overridePath pins pwsh.exe.
+        other:
+          pwsh7Link: true
+          pwsh7Gate: true
+          pwsh7OverridePath: ""
         # Spill retention keeps its code defaults (30 days, 256 MiB, sweep on);
         # the merged configuration supplies them, so a section names only a
         # deliberate deviation.
