@@ -3,6 +3,40 @@
 What this repository is, where its parts came from, what was verified, and what
 was not.
 
+## Unreleased: built-in Windows file-link normalization
+
+`src/ui/settings/file-link-fix.ts` (compiled into `lib/client.js`) adapts the
+address normalizer and `sidebarRight` wrapper from `file-link-fix` in
+[xiaoneil/dsh-plugins](https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix)
+at commit `28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88` (MIT, Copyright (c) 2026
+xiaoneil). The upstream fix handles session-scoped file resource addresses that
+carry an extra slash before a Windows drive letter
+(`dsh-resource://file/session/<sessionId>//D:/...`). dsh-ops installs the same
+normalizer inside its existing client plugin through an optional
+`ctx.inject(['sidebarRight'], ...)` scope instead of adding a second plugin:
+hosts without `sidebarRight` leave that scope waiting while the settings client
+keeps running, and disposing the scope or bundle restores the original
+`openResource` / `openResourceIn` methods. Only the address passed to the
+preview controller changes; message text, session logs, files on disk, HTTP(S)
+links and query/fragment parameters are untouched. The package declares
+`@deepseek-ai/dsh-client-ui-sidebar-right` in `dsh.client.inject` so the host
+loads the service before this bundle. The upstream MIT license text is kept in
+`licenses/xiaoneil-dsh-file-link-fix/LICENSE`.
+
+`src/ui/settings/file-link-fix.ts`（编译进 `lib/client.js`）改编自
+[xiaoneil/dsh-plugins](https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix)
+提交 `28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88` 的 `file-link-fix`
+（MIT，Copyright (c) 2026 xiaoneil）中的地址规范化器与 `sidebarRight` 包装逻辑。
+上游修复会话级文件资源地址在 Windows 盘符前多一个斜杠的问题
+（`dsh-resource://file/session/<sessionId>//D:/...`）。dsh-ops 不新增第二个插件，
+而是在现有客户端插件的可选 `ctx.inject(['sidebarRight'], ...)` 作用域中安装同一
+规范化器：宿主不提供 `sidebarRight` 时该作用域等待、设置页其余功能照常运行；
+作用域或插件卸载时还原原始 `openResource` / `openResourceIn`。仅改变传给预览
+控制器的地址，不改消息文本、会话日志、磁盘文件、HTTP(S) 链接和查询/片段参数。
+包的 `dsh.client.inject` 增加 `@deepseek-ai/dsh-client-ui-sidebar-right`，让宿主
+先加载该服务。上游 MIT 许可全文保留在
+`licenses/xiaoneil-dsh-file-link-fix/LICENSE`。
+
 ## Unreleased: OPS PTC preset fragment
 
 `presets/ops-ptc.patch.yml` is a generated copy of `@deepseek-ai/dsh-web-app/presets/ptc.patch.yml` (MIT,

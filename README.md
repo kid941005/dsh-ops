@@ -24,6 +24,7 @@
 
 - 在windows平台下：
   - 提供bash工具并隐藏pwsh工具，均可配置。本插件包随包提供约100mb的官方 Niubash 1.5.8 完整载荷，比300mb的git bash轻量60%，比1G的wsl轻量90%，并有约10%的性能与运行时间收益；同时可选使用本机gitbash或wsl
+  - 内置 Windows 会话文件链接修复：点击形如 `/D:/...` 的会话文件链接时，预览前自动去掉盘符前多余的前导斜杠，避免误报“文件不存在”；不修改消息文本、会话日志或磁盘文件
 - 在windows，linux，mac下：
   - 提供一系列常驻高级工具，大约增加约1000token的系统提示词，可关闭。高级工具会使用 [Tranquillitatis-Lab/ops-ga](https://github.com/Tranquillitatis-Lab/ops-ga) ，以及其他方案进行持续优化，并跟进最新的模型进展
   - 提供缓存友好的动态工具加载框架，可以按需加载面向具体场景的高级专项工具，可关闭
@@ -104,6 +105,10 @@ npx --yes dsh-ops@latest uninstall --profile desktop
 
 原 `dsh-ops/background` 组件（FastCtx 后台任务）已移除，其行名也不再导出。仍写着该行的 profile 会被 Loader 跳过，不会导致启动失败，可删除该条目。
 
+## Windows 文件链接修复
+
+宿主提供右侧栏服务（`sidebarRight`）时，`dsh-ops` 的客户端会在打开会话级文件预览前，把 `dsh-resource://file/session/<会话 ID>//D:/...` 规范化为 `dsh-resource://file/session/<会话 ID>/D:/...`：只去掉 Windows 盘符前多余的一个 `/`，其他平台的路径、HTTP(S) 链接、查询参数与片段保持不变。修复通过可选注入安装：没有该服务的宿主照常运行，卸载或禁用插件后还原原方法。该功能改编自 [xiaoneil/dsh-plugins 的 file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/main/file-link-fix)（MIT）；若已单独安装该插件，无需重复安装，上游修复后可卸载。
+
 ## 可选 OPS 只读侧栏
 
 在 `dsh-ops` 行上启用 `tui.enabled` 并重启，即可添加 OPS 侧栏；不抢焦点，不执行额外工具调用。没有 `tuiPanels` 的宿主仅让该可选行等待，不影响其它组件。见 [侧栏说明](docs/tui-panel.zh.md)。 聚焦后可用 `f` 筛选、`n`/`p` 本地翻页、`a` 确认跨会话提醒；只浏览有界保留元数据，不拉取结果分页。
@@ -182,6 +187,8 @@ dsh-ops与以下项目有协作关系
 > supported by, and not attributable to the author of FastCtx, who
 > accepts no liability of any kind arising from this distribution or
 > from anything built on top of it.
+
+内置的 Windows 会话文件链接归一化改编自 [xiaoneil](https://github.com/xiaoneil) 的 [dsh-plugins/file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/main/file-link-fix)（MIT，Copyright (c) 2026 xiaoneil）。上游许可全文保留在 [licenses/xiaoneil-dsh-file-link-fix/LICENSE](licenses/xiaoneil-dsh-file-link-fix/LICENSE)，来源与修订记录见 [NOTICE](NOTICE) 与 [溯源记录](docs/PROVENANCE.md)。
 
 ## 维护团队
 

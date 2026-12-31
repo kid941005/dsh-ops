@@ -1,4 +1,5 @@
 import { CatalogReminder, type SessionList } from './catalog-reminder.js'
+import { installFileLinkFix } from './file-link-fix.js'
 import type { Context, PluginDetailProps } from '../../host/types.js'
 import type {} from '../../host/types.js'
 import { RUNTIME_REMOTE } from '../../settings/runtime-contract.js'
@@ -20,6 +21,10 @@ interface RemoteHost {
 export const name = 'dsh-ops-settings'
 export const inject = ['slots', 'locale', 'remote']
 export async function apply(ctx: Context): Promise<void> {
+  // Windows session file links may arrive with an extra slash before the drive
+  // letter; normalize them at the right-sidebar boundary when that service is
+  // present. Registration is optional, so hosts without it keep working.
+  installFileLinkFix(ctx)
   ctx.effect(() => ctx.locale.register('dshOps', { en, zh }), 'dsh-ops: settings dictionaries')
   // Reach the remote through the service object, not through `ctx.remote.*`: the
   // dotted property is traced and only readable from a context that injects that

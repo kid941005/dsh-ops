@@ -64,6 +64,11 @@ Supported: Windows x64, Linux x64, and macOS 13+ on Apple Silicon or Intel
   Bash, overridable with `config.bashPath`. `dsh-ops bash-runtime install` remains the path for
   installing, repairing and selecting a managed copy. PowerShell stays host-managed; its upgrade
   command previews the standard installation and requires `--yes` to execute.
+- On Windows, the client also normalizes session-scoped file-resource links before the preview
+  opens them: an extra `/` before a drive letter (`file/session/<id>//D:/...`) is removed, while
+  message text, session logs, files, other platforms' paths and query/fragment parameters stay
+  untouched. It is adapted from [xiaoneil's file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/main/file-link-fix)
+  (MIT), installs through an optional `sidebarRight` scope and restores the original methods on unload.
 
 OPS publishes its own scoped tools and optional routing guidance; it does not rewrite the shared
 tool registry. Permissions and cancellation are checked per call. Windows restricted Bash retains
@@ -133,6 +138,10 @@ Old files explicitly provisioned by earlier versions under `<DSH_HOME>/dsh-ops/`
 
 The former `dsh-ops/background` component (FastCtx background jobs) has been removed and its row specifier is no longer exported. A profile that still names it is skipped by the Loader without failing boot, and the entry can be deleted.
 
+## Windows file-link normalization
+
+When the host provides the right-sidebar service (`sidebarRight`), the dsh-ops client normalizes session-scoped file resource addresses before it opens a preview: `dsh-resource://file/session/<sessionId>//D:/...` becomes `dsh-resource://file/session/<sessionId>/D:/...`. Only the extra `/` before a Windows drive letter is removed; paths on other platforms, HTTP(S) links, query strings and fragments stay untouched. The wrapper is installed through optional injection, so hosts without the service keep working, and the original methods return when the plugin is unloaded or disabled. Adapted from [xiaoneil/dsh-plugins file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/main/file-link-fix) (MIT). If the standalone plugin is installed too, you do not need both; uninstall it once upstream includes the fix.
+
 ## Optional read-only OPS sidebar
 
 Enable `tui.enabled` on the `dsh-ops` row in dsh-TUI and restart to add the OPS sidebar without stealing focus or executing tools. Without `tuiPanels`, only that optional row stays pending. See [Sidebar guide](docs/tui-panel.md). While focused, use `f` to filter, `n`/`p` for local pages and `a` to acknowledge all-session alerts; only bounded retained metadata is browsed, never fetched result pages.
@@ -175,6 +184,8 @@ Versions before 0.3.2 bundled and distributed [yc-duan](https://github.com/yc-du
 > supported by, and not attributable to the author of FastCtx, who
 > accepts no liability of any kind arising from this distribution or
 > from anything built on top of it.
+
+The built-in Windows session file-link normalization is adapted from [xiaoneil](https://github.com/xiaoneil)'s [file-link-fix in dsh-plugins](https://github.com/xiaoneil/dsh-plugins/tree/main/file-link-fix) (MIT, Copyright (c) 2026 xiaoneil). The upstream license text is kept in [licenses/xiaoneil-dsh-file-link-fix/LICENSE](licenses/xiaoneil-dsh-file-link-fix/LICENSE); source and revision notes are in [NOTICE](NOTICE) and [PROVENANCE.md](docs/PROVENANCE.md).
 
 ## Maintainers
 

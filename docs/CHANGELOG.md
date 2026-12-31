@@ -7,6 +7,9 @@ this package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+- Add built-in Windows session file-link normalization: when the host provides `sidebarRight`, the client bundle removes the extra `/` before a Windows drive letter in session-scoped file-resource addresses before opening the preview (`.../session/<id>//D:/...` becomes `.../session/<id>/D:/...`). The optional wrapper restores the original methods on unload and leaves message text, session logs, files and other links untouched. Adapted from [xiaoneil/dsh-plugins `file-link-fix`](https://github.com/xiaoneil/dsh-plugins/tree/main/file-link-fix) (MIT).
+- 内置 Windows 会话文件链接修复：宿主提供 `sidebarRight` 时，客户端在打开预览前去掉会话级文件资源地址中盘符前多余的 `/`（`.../session/<id>//D:/...` 变为 `.../session/<id>/D:/...`）。该可选包装在卸载时还原原方法，不改消息文本、会话日志、磁盘文件或其他链接。改编自 [xiaoneil/dsh-plugins 的 `file-link-fix`](https://github.com/xiaoneil/dsh-plugins/tree/main/file-link-fix)（MIT）。
+
 ## [0.6.0] — [release notes](release-notes/v0.6.0.md)
 
 - Merge the former `dsh-win-pwsh7` companion into this package: the built-in Windows runtime adds the `pwsh7_status` and `pwsh7_install` tools plus a gate (`other.pwsh7Gate`, default on) that blocks the host `pwsh` tool until PowerShell 7 is the proven effective runtime, and an optional `other.pwsh7OverridePath` pin. `other.pwsh7Link` now defaults on; the settings page drops the companion-install flow and shows the built-in gate and path instead. Uninstall any separate `dsh-win-pwsh7` plugin to avoid duplicate management.
