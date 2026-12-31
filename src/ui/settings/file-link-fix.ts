@@ -9,25 +9,35 @@
  * the preview controller changes. The stored message, session log, files and
  * URL query/fragment stay untouched.
  *
- * Coexistence model: the wrapper behaves like one well-mannered layer in a
- * stack. Other plugins (for example the standalone file-link-fix) may wrap our
- * layer, and their teardown restores whatever they wrapped. A layer that is
- * still covered by another wrapper when the last dsh-ops activation ends stays
- * in place but goes dormant: it passes addresses through untouched and, once
- * it is back on top, puts the original method back on first use. A later
- * activation reuses a layer that is on top again and installs a fresh layer
- * over whatever currently wraps the method otherwise. The record on the
- * service object is removed as soon as no dsh-ops layer is exposed any more;
- * covered layers keep their record alive through their own closure until they
- * retire themselves.
+ * Coexistence model: dsh-ops behaves like one well-mannered layer in a stack.
+ * Bookkeeping (owner tokens and wrapper layers) lives in a module-level
+ * WeakMap keyed by the underlying service object, so a fresh Cordis tracked
+ * proxy never splits the state. Every wrapper function carries a private
+ * non-enumerable token. Cordis shadow proxies forward symbol properties, so a
+ * layer can still recognise itself when a third party reads the method through
+ * a tracked service, saves that shadow proxy and writes it back on unload.
+ * Layers are never stacked twice while one of ours is exposed at the top.
+ * When the last activation ends, every exposed layer is restored; layers still
+ * covered by a later wrapper stay in place and go dormant: they pass addresses
+ * through untouched, and once they are back on top their first call restores
+ * the original method and retires them. If a third party later unloads in a
+ * way that resurrects an older dormant layer while another activation is still
+ * alive, that layer sees the shared owner count and resumes normalizing, so an
+ * active dsh-ops keeps working regardless of unload order. The public
+ * `PATCH_KEY` symbol on the service object is only a mirror that is present
+ * while dsh-ops has at least one live activation; removing it never loses
+ * state.
  */
 import type { Context } from '../../host/types.js'
 
-/** Marker for the wrapper record installed on one right-sidebar service object. */
+/** Mirror of the active state, present on the service object while dsh-ops is active. */
 const PATCH_KEY = Symbol.for('dsh-ops.file-link-fix.patch')
 
-/** Private brand that tells records created by this module apart from foreign values. */
-const RECORD_BRAND = Symbol('dsh-ops.file-link-fix.record')
+/** Cordis tracked services expose the raw target under this well-known symbol. */
+const ORIGINAL_KEY = Symbol.for('cordis.original')
+
+/** Non-enumerable token carried by every wrapper function created here. */
+const LAYER_MARK = Symbol('dsh-ops.file-link-fix.layer')
 
 /** Structural slice of the sidebarRight service used by the fix. */
 export interface ResourceSidebar {
@@ -48,32 +58,62 @@ interface MethodSnapshot {
   value: unknown
 }
 
-/** One wrapper layer installed by this record. */
+/** One wrapper layer installed by dsh-ops. */
 interface WrapperLayer {
   readonly key: SidebarMethod
+  readonly token: symbol
   readonly snapshot: MethodSnapshot
   readonly wrapped: (this: unknown, ...args: unknown[]) => unknown
 }
 
-/** Bookkeeping kept on the service object itself, so it survives tracked proxies. */
-interface PatchRecord {
-  readonly brand: typeof RECORD_BRAND
-  owners: Set<symbol>
-  layers: WrapperLayer[]
+/** Shared state of every dsh-ops activation on one service object. */
+interface PatchState {
+  /** Live activations; empty means every layer is dormant. */
+  readonly owners: Set<symbol>
+  /** Layers that are still installed in the call chain and have not retired yet. */
+  readonly layers: WrapperLayer[]
 }
 
-/** Whether `value` is a live record created by this module (not a foreign or corrupted value). */
-function isPatchRecord(value: unknown): value is PatchRecord {
-  if (value === null || typeof value !== 'object') return false
-  const record = value as Partial<PatchRecord>
-  if (record.brand !== RECORD_BRAND || !(record.owners instanceof Set) || !Array.isArray(record.layers)) return false
-  return record.layers.every(layer => {
-    if (layer === null || typeof layer !== 'object') return false
-    const candidate = layer as Partial<WrapperLayer>
-    return (candidate.key === 'openResource' || candidate.key === 'openResourceIn') &&
-      typeof candidate.wrapped === 'function' &&
-      candidate.snapshot !== null && typeof candidate.snapshot === 'object'
-  })
+/** Authoritative bookkeeping keyed by the raw service object (never by a tracked proxy). */
+const states = new WeakMap<object, PatchState>()
+
+/** The raw service object behind a Cordis tracked proxy, or the object itself. */
+function rawTarget(sidebar: ResourceSidebar): object {
+  const original = Reflect.get(sidebar as object, ORIGINAL_KEY)
+  return original !== null && typeof original === 'object' ? original : (sidebar as object)
+}
+
+/** State for one service object; created on first use. */
+function stateFor(sidebar: ResourceSidebar): PatchState {
+  const raw = rawTarget(sidebar)
+  let state = states.get(raw)
+  if (state === undefined) {
+    state = { owners: new Set<symbol>(), layers: [] }
+    states.set(raw, state)
+  }
+  return state
+}
+
+/** Drop the WeakMap entry once the state is completely empty, so nothing leaks. */
+function releaseIfIdle(sidebar: ResourceSidebar, state: PatchState): void {
+  if (state.owners.size === 0 && state.layers.length === 0) states.delete(rawTarget(sidebar))
+}
+
+/** Remove the public mirror only when it still points at our state. */
+function clearMirror(sidebar: ResourceSidebar, state: PatchState): void {
+  if (Reflect.get(sidebar, PATCH_KEY) === state) Reflect.deleteProperty(sidebar, PATCH_KEY)
+}
+
+/** The layer token carried by a function (directly or through a Cordis shadow proxy), if any. */
+function layerTokenOf(value: unknown): symbol | undefined {
+  if (typeof value !== 'function') return undefined
+  const token = (value as unknown as Record<symbol, unknown>)[LAYER_MARK]
+  return typeof token === 'symbol' ? token : undefined
+}
+
+/** Whether `value` is `layer`'s wrapper, possibly read back through a Cordis tracked proxy. */
+function isOurLayer(value: unknown, layer: WrapperLayer): boolean {
+  return value === layer.wrapped || layerTokenOf(value) === layer.token
 }
 
 /**
@@ -113,30 +153,36 @@ function readMethod(target: ResourceSidebar, key: SidebarMethod): MethodSnapshot
   return { own, value }
 }
 
-/** Whether the raw own property is still the exact wrapper layer we installed. */
-function isOwnWrapper(target: ResourceSidebar, key: SidebarMethod, wrapped: unknown): boolean {
+/**
+ * The layer of ours currently exposed as the raw own property for `key`, if
+ * any. A Cordis shadow proxy of our wrapper still matches through its token.
+ */
+function exposedLayerFor(target: ResourceSidebar, state: PatchState, key: SidebarMethod): WrapperLayer | undefined {
   const current = Object.getOwnPropertyDescriptor(target, key)
-  return current !== undefined && 'value' in current && current.value === wrapped
+  if (current === undefined || !('value' in current)) return undefined
+  return state.layers.find(layer => layer.key === key && isOurLayer(current.value, layer))
 }
 
 /**
- * Put one method back the way it was found, but only while the own property is
- * still our wrapper. A third-party wrapper installed on top of ours (for
- * example the standalone file-link-fix plugin) must survive our disposal.
+ * Put one method back the way it was found, but only while the exposed own
+ * property is still this exact layer of ours (directly or as a Cordis shadow
+ * proxy). A third-party wrapper installed on top of ours (for example the
+ * standalone file-link-fix plugin) must survive our disposal.
  * @returns true when the original own property (or its absence) was restored.
  */
-function restoreMethod(target: ResourceSidebar, key: SidebarMethod, snapshot: MethodSnapshot, wrapped: unknown): boolean {
-  if (!isOwnWrapper(target, key, wrapped)) return false
-  if (snapshot.own === undefined) {
-    return Reflect.deleteProperty(target, key) && Object.getOwnPropertyDescriptor(target, key) === undefined
+function restoreMethod(target: ResourceSidebar, state: PatchState, layer: WrapperLayer): boolean {
+  if (exposedLayerFor(target, state, layer.key) !== layer) return false
+  const { own } = layer.snapshot
+  if (own === undefined) {
+    return Reflect.deleteProperty(target, layer.key) && Object.getOwnPropertyDescriptor(target, layer.key) === undefined
   }
-  if ('value' in snapshot.own) {
-    if (!Reflect.set(target, key, snapshot.own.value)) return false
-    const current = Object.getOwnPropertyDescriptor(target, key)
-    return current !== undefined && 'value' in current && current.value === snapshot.own.value
+  if ('value' in own) {
+    if (!Reflect.set(target, layer.key, own.value)) return false
+    const current = Object.getOwnPropertyDescriptor(target, layer.key)
+    return current !== undefined && 'value' in current && current.value === own.value
   }
   try {
-    Object.defineProperty(target, key, snapshot.own)
+    Object.defineProperty(target, layer.key, own)
     return true
   } catch {
     return false
@@ -148,75 +194,71 @@ function restoreMethod(target: ResourceSidebar, key: SidebarMethod, snapshot: Me
  * Layers still covered by a later wrapper are left alone: they keep passing
  * addresses through until they resurface.
  */
-function restoreExposedLayers(sidebar: ResourceSidebar, record: PatchRecord): void {
+function restoreExposedLayers(sidebar: ResourceSidebar, state: PatchState): void {
   let restored = true
   while (restored) {
     restored = false
-    for (let index = record.layers.length - 1; index >= 0; index--) {
-      const layer = record.layers[index]
-      if (restoreMethod(sidebar, layer.key, layer.snapshot, layer.wrapped)) {
-        record.layers.splice(index, 1)
+    for (let index = state.layers.length - 1; index >= 0; index--) {
+      const layer = state.layers[index]
+      if (exposedLayerFor(sidebar, state, layer.key) === layer && restoreMethod(sidebar, state, layer)) {
+        state.layers.splice(index, 1)
         restored = true
       }
     }
   }
 }
 
-/** Whether any recorded layer is currently the exposed own property. */
-function hasExposedLayer(sidebar: ResourceSidebar, record: PatchRecord): boolean {
-  return record.layers.some(layer => isOwnWrapper(sidebar, layer.key, layer.wrapped))
+/** Retire a dormant layer that has resurfaced at the top of the chain. */
+function retireExposedLayer(sidebar: ResourceSidebar, state: PatchState, layer: WrapperLayer): void {
+  if (exposedLayerFor(sidebar, state, layer.key) !== layer) return
+  if (!restoreMethod(sidebar, state, layer)) return
+  const index = state.layers.indexOf(layer)
+  if (index !== -1) state.layers.splice(index, 1)
 }
 
-/**
- * Drop the record once nothing of it is exposed any more. Remaining layers are
- * either covered by a later wrapper (and clean up on their own if they ever
- * resurface) or were removed from the chain by someone else.
- */
-function dropRecordIfUnreachable(sidebar: ResourceSidebar, record: PatchRecord): void {
-  if (hasExposedLayer(sidebar, record)) return
-  if (Reflect.get(sidebar, PATCH_KEY) === record) Reflect.deleteProperty(sidebar, PATCH_KEY)
-}
-
-/** Build one wrapper layer that shares `record` and knows how to retire itself. */
-function createLayer(sidebar: ResourceSidebar, record: PatchRecord, key: SidebarMethod, snapshot: MethodSnapshot): WrapperLayer {
-  const original = snapshot.value as (this: unknown, ...args: unknown[]) => unknown
+/** Build one wrapper layer that shares `state` and knows how to retire itself. */
+function createLayer(sidebar: ResourceSidebar, state: PatchState, key: SidebarMethod, snapshot: MethodSnapshot): WrapperLayer {
+  const below = snapshot.value as (this: unknown, ...args: unknown[]) => unknown
+  const token = Symbol('dsh-ops.file-link-fix.layer')
   const layer: WrapperLayer = {
     key,
+    token,
     snapshot,
     wrapped(this: unknown, ...args: unknown[]): unknown {
-      if (record.owners.size === 0) {
+      if (state.owners.size === 0) {
         // Dormant: the last activation ended while a later wrapper covered
         // this layer. If ours is exposed again, put the original back and
-        // pass the address through untouched; never keep normalizing for a
-        // plugin that is no longer active.
-        if (isOwnWrapper(sidebar, key, layer.wrapped)) {
-          if (restoreMethod(sidebar, key, snapshot, layer.wrapped)) {
-            const index = record.layers.indexOf(layer)
-            if (index !== -1) record.layers.splice(index, 1)
-          }
-          restoreExposedLayers(sidebar, record)
-          dropRecordIfUnreachable(sidebar, record)
-        }
-        return Reflect.apply(original, this, args)
+        // pass the address through untouched; never keep normalizing when
+        // dsh-ops is not active.
+        retireExposedLayer(sidebar, state, layer)
+        restoreExposedLayers(sidebar, state)
+        releaseIfIdle(sidebar, state)
+        return Reflect.apply(below, this, args)
       }
+      // Active: even a layer that was covered and later resurrected by a
+      // third-party unload resumes normalizing, because the owner set is
+      // shared by every activation on this service object.
       const addressIndex = key === 'openResource' ? 0 : 1
       const forwarded = args.slice()
       forwarded[addressIndex] = normalizeFileResourceAddress(forwarded[addressIndex], true)
-      return Reflect.apply(original, this, forwarded)
+      return Reflect.apply(below, this, forwarded)
     },
   }
+  Object.defineProperty(layer.wrapped, LAYER_MARK, { value: token })
   return layer
 }
 
 /**
  * Install the normalizer while the optional `sidebarRight` service is
- * available. Every activation adds an owner token; when the last owner is
- * disposed, every wrapper layer of ours that is exposed is restored and the
- * record is dropped once nothing of ours stays exposed. Layers covered by a
- * later wrapper stay dormant and never alter addresses again. A second
- * activation reuses layers that are still on top, so wrappers are not
- * stacked, and restoration does not rely on method identity because Cordis
- * tracked services hand out a fresh proxy per read.
+ * available. Every activation adds an owner token to the shared state of that
+ * service object; when the last owner is disposed, every wrapper layer of ours
+ * that is exposed at the top is restored. Layers covered by a later wrapper
+ * stay in place and go dormant (they pass addresses through and retire on
+ * their first call after resurfacing). A second activation reuses a layer that
+ * is still exposed, so wrappers are not stacked, and installs a fresh layer
+ * above whatever wraps the method otherwise. Recognition uses a private token
+ * on the wrapper rather than function identity, so Cordis tracked proxies and
+ * third-party save/restore cycles work.
  * @param ctx - the dsh-ops client plugin context.
  * @param windows - override for the platform check; defaults to the current client.
  */
@@ -225,50 +267,46 @@ export function installFileLinkFix(ctx: Context, windows: boolean = isWindowsCli
   ctx.inject(['sidebarRight'], inner => {
     const sidebar = inner.get('sidebarRight' as never) as unknown as ResourceSidebar | undefined
     if (sidebar === undefined || typeof sidebar.openResource !== 'function') return
+    const state = stateFor(sidebar)
     const owner = Symbol('dsh-ops.file-link-fix.owner')
-    const existing: unknown = Reflect.get(sidebar, PATCH_KEY)
-    const record: PatchRecord = isPatchRecord(existing) ? existing : { brand: RECORD_BRAND, owners: new Set<symbol>(), layers: [] }
-    const created = record !== existing
     const added: WrapperLayer[] = []
-    /** Undo a half-installed activation: put back our layers and drop a record we created. */
+    /** Undo a half-installed activation: restore our new layers and drop our owner token. */
     const rollback = (): void => {
+      state.owners.delete(owner)
       for (let index = added.length - 1; index >= 0; index--) {
         const layer = added[index]
-        if (restoreMethod(sidebar, layer.key, layer.snapshot, layer.wrapped)) {
-          const position = record.layers.indexOf(layer)
-          if (position !== -1) record.layers.splice(position, 1)
+        if (restoreMethod(sidebar, state, layer)) {
+          const position = state.layers.indexOf(layer)
+          if (position !== -1) state.layers.splice(position, 1)
         }
       }
       added.length = 0
-      if (record.owners.size === 0 && Reflect.get(sidebar, PATCH_KEY) === record) Reflect.deleteProperty(sidebar, PATCH_KEY)
+      if (state.owners.size === 0) clearMirror(sidebar, state)
+      releaseIfIdle(sidebar, state)
     }
     const ensureLayer = (key: SidebarMethod): boolean => {
-      // Reuse a layer of ours that is still on top; never stack two of ours.
-      if (record.layers.some(layer => layer.key === key && isOwnWrapper(sidebar, key, layer.wrapped))) return true
-      // Any older layer of ours for this method that is not on top stays in the
-      // record (it may still resurface when a later wrapper unloads), and a
-      // fresh layer wraps whatever is currently exposed.
+      // Reuse a layer of ours that is still exposed at the top; never stack.
+      if (exposedLayerFor(sidebar, state, key) !== undefined) return true
       const snapshot = readMethod(sidebar, key)
       if (typeof snapshot.value !== 'function') return key === 'openResourceIn'
-      const layer = createLayer(sidebar, record, key, snapshot)
-      if (!Reflect.set(sidebar, key, layer.wrapped) || !isOwnWrapper(sidebar, key, layer.wrapped)) return false
-      record.layers.push(layer)
+      const layer = createLayer(sidebar, state, key, snapshot)
+      if (!Reflect.set(sidebar, key, layer.wrapped)) return false
+      const installed = Object.getOwnPropertyDescriptor(sidebar, key)
+      if (installed === undefined || !('value' in installed) || !isOurLayer(installed.value, layer)) return false
+      state.layers.push(layer)
       added.push(layer)
       return true
     }
+    state.owners.add(owner)
     if (!ensureLayer('openResource')) { rollback(); return }
     if (typeof sidebar.openResourceIn === 'function' && !ensureLayer('openResourceIn')) { rollback(); return }
-    record.owners.add(owner)
-    if (created && (!Reflect.set(sidebar, PATCH_KEY, record) || Reflect.get(sidebar, PATCH_KEY) !== record)) {
-      record.owners.delete(owner)
-      rollback()
-      return
-    }
+    Reflect.set(sidebar, PATCH_KEY, state)
     inner.effect(() => () => {
-      if (!record.owners.delete(owner)) return
-      if (record.owners.size > 0) return
-      restoreExposedLayers(sidebar, record)
-      dropRecordIfUnreachable(sidebar, record)
+      if (!state.owners.delete(owner)) return
+      if (state.owners.size > 0) return
+      restoreExposedLayers(sidebar, state)
+      clearMirror(sidebar, state)
+      releaseIfIdle(sidebar, state)
     }, 'dsh-ops: normalize Windows session file-resource addresses')
   })
 }
