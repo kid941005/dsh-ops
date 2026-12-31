@@ -200,9 +200,10 @@ await test('waits without failing when the host never provides sidebarRight', as
   ctx.logger.level = 0
   const sidebar = createSidebar()
   try {
+    const before = sidebar.openResource
     const fiber = await ctx.plugin({ name: 'file-link-fix-wait', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
     await settle()
-    assert.equal(Object.prototype.hasOwnProperty.call(sidebar, 'openResource'), true)
+    assert.equal(sidebar.openResource, before, 'nothing is wrapped before the service arrives')
     ctx.provide('sidebarRight', sidebar)
     await settle(10)
     assert.notEqual(sidebar.openResource, Object.getOwnPropertyDescriptor(Object.getPrototypeOf(sidebar), 'openResource')?.value)
@@ -449,13 +450,14 @@ await test('refuses accessor-backed methods and read-only slots instead of writi
     ctx.logger.level = 0
     const calls = []
     let stored = function openResource(address) { calls.push(address); return 'opened' }
+    const originalStored = stored
     const sidebar = { get openResource() { return stored }, set openResource(value) { stored = value } }
     Object.defineProperty(sidebar, 'openResourceIn', { configurable: true, value: function () {}, writable: false })
     try {
       ctx.provide('sidebarRight', sidebar)
       const fiber = await ctx.plugin({ name: 'file-link-fix-accessor', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
       await settle()
-      assert.equal(stored, sidebar.openResource)
+      assert.equal(stored, originalStored, 'the setter was never used, so the backing store still holds the original')
       sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
       assert.equal(calls[0], 'dsh-resource://file/session/s-1//D:/repo/a.ts', 'no wrapper was installed')
       await fiber.dispose()

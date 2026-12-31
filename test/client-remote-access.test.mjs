@@ -117,7 +117,7 @@ async function withSettings(options, body) {
     await ctx.plugin(renderer.SlotRegistry)
     ctx.provide('remote', { async $mount() { return undefined } })
     if (options.opsSettings !== false) {
-      ctx.provide('remote.opsSettings', { async snapshot() { return ok(snapshot) } })
+      ctx.provide('remote.opsSettings', options.opsSettingsRemote ?? { async snapshot() { return ok(snapshot) } })
     }
     if (options.alias === true) {
       ctx.provide('remote.dsh-ops', { async snapshot() { dshOps.calls += 1; return ok(snapshot) } })
@@ -131,13 +131,14 @@ async function withSettings(options, body) {
         'plugins.detail.section': { kind: 'list', scope: 'root' },
       } }, () => null)
     } })
-    await ctx.plugin(plugin)
+    if (options.beforePlugin !== undefined) options.beforePlugin(ctx)
+    const fiber = await ctx.plugin(plugin)
     const [section] = ctx.get('slots').entries('plugins.detail.section')
     const [config] = ctx.get('slots').entries('plugins.row.config')
     await act(async () => root.render(h(Fragment, null,
       h(section.component, { subject, t }), h(config.component, { form, view: 'page', t }))))
     await act(settle)
-    await body({ container, ctx, dshOps })
+    await body({ container, ctx, dshOps, fiber })
   } finally {
     await act(async () => root.unmount())
     container.remove()
@@ -200,6 +201,51 @@ await test('a host with no access gate still renders the built-in status card', 
     assert.equal(installButton(container), null)
     assert.ok([...container.querySelectorAll('dt')].some(node => node.textContent === en.statusPwsh7))
   }))
+
+await test('the settings UI mounts and disposes while the host platform RPC is still pending', async () => {
+  let resolveHost
+  const sidebar = { openResource(address) { return address } }
+  const original = sidebar.openResource
+  await withSettings({
+    opsSettingsRemote: {
+      async snapshot() { return ok(snapshot) },
+      hostPlatform() { return new Promise(resolve => { resolveHost = resolve }) },
+    },
+    beforePlugin(ctx) { ctx.provide('sidebarRight', sidebar) },
+  }, async ({ container, ctx, fiber }) => {
+    assert.ok(container.innerHTML.length > 0, 'the settings page rendered before the host answered')
+    assert.ok(ctx.get('slots').entries('plugins.row.config').length > 0, 'the row config slot is registered')
+    assert.ok(ctx.get('slots').entries('plugins.detail.section').length > 0, 'the detail slot is registered')
+    assert.equal(sidebar.openResource, original, 'nothing is wrapped while the host has not answered')
+    await act(async () => { await fiber.dispose() })
+    assert.equal(typeof resolveHost, 'function', 'the host was asked')
+    resolveHost({ ok: true, value: 'win32' })
+    await act(settle)
+    assert.equal(sidebar.openResource, original, 'a late answer after disposal installs nothing')
+  })
+})
+
+await test('a throwing hostPlatform property falls back to the client platform', async () => {
+  const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { platform: 'Win32', userAgent: 'test' } })
+  try {
+    const sidebar = { openResource(address) { return address } }
+    const original = sidebar.openResource
+    const remote = { async snapshot() { return ok(snapshot) } }
+    Object.defineProperty(remote, 'hostPlatform', { get() { throw new Error('getter boom') } })
+    await withSettings({
+      opsSettingsRemote: remote,
+      beforePlugin(ctx) { ctx.provide('sidebarRight', sidebar) },
+    }, async ({ container }) => {
+      await act(settle)
+      assert.ok(container.innerHTML.length > 0, 'the settings page still renders')
+      assert.notEqual(sidebar.openResource, original, 'the client platform fallback installed the wrapper')
+      assert.equal(sidebar.openResource('dsh-resource://file/session/s//D:/a.ts'), 'dsh-resource://file/session/s/D:/a.ts')
+    })
+  } finally {
+    if (savedNavigator !== undefined) Object.defineProperty(globalThis, 'navigator', savedNavigator)
+  }
+})
 
 dom.window.close()
 report('client-remote-access')

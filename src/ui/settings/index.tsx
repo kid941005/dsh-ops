@@ -21,6 +21,8 @@ interface RemoteHost {
 export const name = 'dsh-ops-settings'
 export const inject = ['slots', 'locale', 'remote']
 export async function apply(ctx: Context): Promise<void> {
+  let disposed = false
+  ctx.effect(() => () => { disposed = true }, 'dsh-ops: stop late file-link installation')
   ctx.effect(() => ctx.locale.register('dshOps', { en, zh }), 'dsh-ops: settings dictionaries')
   // Reach the remote through the service object, not through `ctx.remote.*`: the
   // dotted property is traced and only readable from a context that injects that
@@ -42,21 +44,6 @@ export async function apply(ctx: Context): Promise<void> {
   const lookup = (): RuntimeRemote | undefined => ctx.get('remote:opsSettings') as RuntimeRemote | undefined
   let mounted: RuntimeRemote | undefined
   try { mounted = lookup() } catch { mounted = undefined }
-  // File-resource addresses are resolved by the Host file system, so the Host's
-  // platform decides whether Windows normalization applies; the client platform
-  // is only a fallback when the Host cannot answer. An older Host without
-  // `hostPlatform` (or a failed call) falls back silently instead of failing.
-  let hostPlatform: string | undefined
-  if (mounted !== undefined && typeof mounted.hostPlatform === 'function') {
-    try {
-      const answer = await mounted.hostPlatform()
-      if (answer.ok) hostPlatform = answer.value
-    } catch { hostPlatform = undefined }
-  }
-  // Windows session file links may arrive with an extra slash before the drive
-  // letter; normalize them at the right-sidebar boundary when that service is
-  // present. Registration is optional, so hosts without it keep working.
-  installFileLinkFix(ctx, hostPlatform === undefined ? {} : { platform: hostPlatform })
   // The components already treat a thrown call as a reported failure, so the
   // fallback throws rather than inventing a remote error envelope.
   const reason = mounted === undefined
@@ -110,4 +97,40 @@ export async function apply(ctx: Context): Promise<void> {
     yield ctx.slots.register({ name: 'plugins.detail.section', id: 'dsh-ops.wizard', order: 60, locale: 'dshOps' },
       Wizard)
   })
+  // Windows session file links may arrive with an extra slash before the drive
+  // letter; normalize them at the right-sidebar boundary when that service is
+  // present. Registration is optional, so hosts without it keep working.
+  // File-resource addresses are resolved by the Host file system, so the Host's
+  // platform decides whether Windows normalization applies; the client platform
+  // is only a fallback when the Host cannot answer. The answer is requested
+  // after every slot is registered, so a slow or stuck Host RPC can never delay
+  // the settings UI or the plugin's own disposal.
+  void resolveHostPlatform(mounted).then(hostPlatform => {
+    if (disposed) return
+    try {
+      installFileLinkFix(ctx, hostPlatform === undefined ? {} : { platform: hostPlatform })
+    } catch {
+      // The fix is best-effort: a host whose sidebarRight cannot be wrapped
+      // must not break the settings client that is already mounted.
+    }
+  })
+}
+
+/**
+ * Ask the Host for its own platform without ever rejecting. The property read
+ * is inside the try as well: a remote namespace that is half torn down can
+ * throw from a getter, and that must fall back to the client platform instead
+ * of failing the whole settings plugin.
+ * @param mounted - the resolved opsSettings remote, if any.
+ * @returns the Host platform, or undefined when the Host cannot answer.
+ */
+async function resolveHostPlatform(mounted: RuntimeRemote | undefined): Promise<string | undefined> {
+  try {
+    const method = mounted?.hostPlatform
+    if (typeof method !== 'function') return undefined
+    const answer = await method.call(mounted)
+    return answer.ok ? answer.value : undefined
+  } catch {
+    return undefined
+  }
 }
