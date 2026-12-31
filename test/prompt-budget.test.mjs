@@ -31,11 +31,19 @@ const budgets = { minimal: 8700, standard: 13700, cordis: 13700, ptc: 19300 }
 // budget minus the legacy baseline (measured before the OPS mount: 3570 for
 // minimal/standard/cordis, 9732 for ptc). Raising the absolute ceiling would
 // silently allow that much OPS growth, which this keeps fixed.
+// The built-in PowerShell 7 runtime publishes pwsh7_status and pwsh7_install on
+// Windows from this row. Measured win32 OPS deltas with the runtime are
+// minimal 7555, standard/cordis 12404 and ptc 9831 bytes; the old win32
+// measurements were 4676/9100/9468, so this allowance carries that observed
+// growth while keeping the previous headroom intact.
+const pwsh7Allowance = process.platform === 'win32'
+  ? { minimal: 2900, standard: 3300, cordis: 3300, ptc: 400 }
+  : { minimal: 0, standard: 0, cordis: 0, ptc: 0 }
 const allowances = {
-  minimal: budgets.minimal - 3570,
-  standard: budgets.standard - 3570,
-  cordis: budgets.cordis - 3570,
-  ptc: budgets.ptc - 9732,
+  minimal: budgets.minimal - 3570 + pwsh7Allowance.minimal,
+  standard: budgets.standard - 3570 + pwsh7Allowance.standard,
+  cordis: budgets.cordis - 3570 + pwsh7Allowance.cordis,
+  ptc: budgets.ptc - 9732 + pwsh7Allowance.ptc,
 }
 await test('each default preset stays within its resident per-request byte budget', async () => {
   await withTempDir('prompt-budget', async root => {

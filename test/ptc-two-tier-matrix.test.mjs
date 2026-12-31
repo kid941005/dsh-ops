@@ -205,7 +205,9 @@ async function collectViews(ctx, agent, row, phase, evidence) {
   expectCell(row.id + ':' + phase, 'declared(ops)', [...spec.ops, ...OPS_ADMITTED_EXTRA], declaredOps(assembly))
   expectCell(row.id + ':' + phase, 'declared(official)', spec.official, declaredOfficial(assembly))
   expectCell(row.id + ':' + phase, 'admitted(ops)', [...spec.ops, ...OPS_ADMITTED_EXTRA, ...(spec.admittedExtra ?? [])], admittedOps(names))
-  expectCell(row.id + ':' + phase, 'admitted(host)', [...spec.host, ...PWSH7_HOST_TOOLS], admittedHost(names))
+  // Custom integrations publish only the tools their own row composes.
+  const hostTools = row.kind === 'integration' ? [] : PWSH7_HOST_TOOLS
+  expectCell(row.id + ':' + phase, 'admitted(host)', [...spec.host, ...hostTools], admittedHost(names))
   // The diagnostic view is registration state: a load changes selection, not registration.
   if (spec.diagnostic) expectCell(row.id + ':' + phase, 'diagnostic(ops)', spec.diagnostic, await diagnosticOps(ctx, agent))
   assert.equal(assembly.sections.some(section => section.text.includes('For on-demand APIs, use tools.ops_load_sdk')),
