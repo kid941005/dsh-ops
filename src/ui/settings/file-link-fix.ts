@@ -8,6 +8,15 @@
  * is adapted from xiaoneil's file-link-fix (MIT); only the address passed to
  * the preview controller changes. The stored message, session log, files and
  * URL query/fragment stay untouched.
+ *
+ * Coexistence model: the wrapper behaves like one well-mannered layer in a
+ * stack. Other plugins (for example the standalone file-link-fix) may wrap our
+ * layer, and their teardown restores whatever they wrapped. A layer that is
+ * still covered by another wrapper when the last dsh-ops activation ends stays
+ * in place but goes dormant: it passes addresses through untouched and, once
+ * it is back on top, puts the original method back on first use. A later
+ * activation reuses a layer that is on top again and installs a fresh layer
+ * over whatever currently wraps the method otherwise.
  */
 import type { Context } from '../../host/types.js'
 
@@ -25,7 +34,7 @@ const WINDOWS_DRIVE_FILE_RESOURCE = /^(dsh-resource:\/\/file\/session\/[^/?#]+\/
 
 type SidebarMethod = 'openResource' | 'openResourceIn'
 
-/** How one method looked before the wrapper was installed. */
+/** How one method looked before a wrapper layer was installed. */
 interface MethodSnapshot {
   /** Own property descriptor on the service object, or undefined when the method came from the prototype. */
   own: PropertyDescriptor | undefined
@@ -33,13 +42,17 @@ interface MethodSnapshot {
   value: unknown
 }
 
+/** One wrapper layer installed by this record. */
+interface WrapperLayer {
+  readonly key: SidebarMethod
+  readonly snapshot: MethodSnapshot
+  readonly wrapped: (this: unknown, ...args: unknown[]) => unknown
+}
+
 /** Bookkeeping kept on the service object itself, so it survives tracked proxies. */
 interface PatchRecord {
   owners: Set<symbol>
-  openResource: MethodSnapshot
-  openResourceIn: MethodSnapshot | undefined
-  wrappedOpenResource: ResourceSidebar['openResource']
-  wrappedOpenResourceIn: ResourceSidebar['openResourceIn']
+  layers: WrapperLayer[]
 }
 
 /**
@@ -79,7 +92,7 @@ function readMethod(target: ResourceSidebar, key: SidebarMethod): MethodSnapshot
   return { own, value }
 }
 
-/** Whether the raw own property is still the exact wrapper this record installed. */
+/** Whether the raw own property is still the exact wrapper layer we installed. */
 function isOwnWrapper(target: ResourceSidebar, key: SidebarMethod, wrapped: unknown): boolean {
   const current = Object.getOwnPropertyDescriptor(target, key)
   return current !== undefined && 'value' in current && current.value === wrapped
@@ -89,7 +102,7 @@ function isOwnWrapper(target: ResourceSidebar, key: SidebarMethod, wrapped: unkn
  * Put one method back the way it was found, but only while the own property is
  * still our wrapper. A third-party wrapper installed on top of ours (for
  * example the standalone file-link-fix plugin) must survive our disposal.
- * @returns true when nothing is left on top of our wrapper, so the record can go.
+ * @returns true when the original own property (or its absence) was restored.
  */
 function restoreMethod(target: ResourceSidebar, key: SidebarMethod, snapshot: MethodSnapshot, wrapped: unknown): boolean {
   if (!isOwnWrapper(target, key, wrapped)) return false
@@ -104,23 +117,84 @@ function restoreMethod(target: ResourceSidebar, key: SidebarMethod, snapshot: Me
 }
 
 /**
- * Restore the methods that are still our own wrappers once no activation owns
- * the record. If another layer sits on top of ours, leave it alone and report
- * false so the record survives for a later activation to re-evaluate.
+ * Restore every recorded layer that is currently exposed as the own property.
+ * Layers still covered by a later wrapper are left alone: they keep passing
+ * addresses through until they resurface.
  */
-function restoreSidebar(sidebar: ResourceSidebar, record: PatchRecord): boolean {
-  const openResourceDone = restoreMethod(sidebar, 'openResource', record.openResource, record.wrappedOpenResource)
-  const openResourceInDone = record.openResourceIn === undefined
-    || restoreMethod(sidebar, 'openResourceIn', record.openResourceIn, record.wrappedOpenResourceIn)
-  return openResourceDone && openResourceInDone
+function restoreExposedLayers(sidebar: ResourceSidebar, record: PatchRecord): void {
+  let restored = true
+  while (restored) {
+    restored = false
+    for (let index = record.layers.length - 1; index >= 0; index--) {
+      const layer = record.layers[index]
+      if (restoreMethod(sidebar, layer.key, layer.snapshot, layer.wrapped)) {
+        record.layers.splice(index, 1)
+        restored = true
+      }
+    }
+  }
+}
+
+/** Whether any recorded layer is currently the exposed own property. */
+function hasExposedLayer(sidebar: ResourceSidebar, record: PatchRecord): boolean {
+  return record.layers.some(layer => isOwnWrapper(sidebar, layer.key, layer.wrapped))
+}
+
+/** Drop the record once every recorded layer has been restored. */
+function dropRecordIfEmpty(sidebar: ResourceSidebar, record: PatchRecord): void {
+  if (record.layers.length > 0) return
+  if (Reflect.get(sidebar, PATCH_KEY) === record) Reflect.deleteProperty(sidebar, PATCH_KEY)
+}
+
+/**
+ * Drop the record once nothing of it is exposed any more. Remaining layers are
+ * either covered by a later wrapper (and clean up on their own if they ever
+ * resurface) or were removed from the chain by someone else.
+ */
+function dropRecordIfUnreachable(sidebar: ResourceSidebar, record: PatchRecord): void {
+  if (hasExposedLayer(sidebar, record)) return
+  if (Reflect.get(sidebar, PATCH_KEY) === record) Reflect.deleteProperty(sidebar, PATCH_KEY)
+}
+
+/** Build one wrapper layer that shares `record` and knows how to retire itself. */
+function createLayer(sidebar: ResourceSidebar, record: PatchRecord, key: SidebarMethod, snapshot: MethodSnapshot): WrapperLayer {
+  const original = snapshot.value as (this: unknown, ...args: unknown[]) => unknown
+  const layer: WrapperLayer = {
+    key,
+    snapshot,
+    wrapped(this: unknown, ...args: unknown[]): unknown {
+      if (record.owners.size === 0) {
+        // Dormant: the last activation ended while a later wrapper covered
+        // this layer. If ours is exposed again, put the original back and
+        // pass the address through untouched; never keep normalizing for a
+        // plugin that is no longer active.
+        if (isOwnWrapper(sidebar, key, layer.wrapped)) {
+          if (restoreMethod(sidebar, key, snapshot, layer.wrapped)) {
+            const index = record.layers.indexOf(layer)
+            if (index !== -1) record.layers.splice(index, 1)
+          }
+          restoreExposedLayers(sidebar, record)
+          dropRecordIfUnreachable(sidebar, record)
+        }
+        return Reflect.apply(original, this, args)
+      }
+      const addressIndex = key === 'openResource' ? 0 : 1
+      const forwarded = args.slice()
+      forwarded[addressIndex] = normalizeFileResourceAddress(forwarded[addressIndex], true)
+      return Reflect.apply(original, this, forwarded)
+    },
+  }
+  return layer
 }
 
 /**
  * Install the normalizer while the optional `sidebarRight` service is
- * available. Every activation adds an owner token; the wrappers are restored
- * only when the last owner is disposed (with its plugin or with the service).
- * Wrappers are never stacked, and restoration does not rely on method
- * identity because Cordis tracked services hand out a fresh proxy per read.
+ * available. Every activation adds an owner token; when the last owner is
+ * disposed, every wrapper layer of ours that is exposed is restored. Layers
+ * covered by a later wrapper stay dormant and never alter addresses again.
+ * A second activation reuses layers that are still on top, so wrappers are
+ * not stacked, and restoration does not rely on method identity because
+ * Cordis tracked services hand out a fresh proxy per read.
  * @param ctx - the dsh-ops client plugin context.
  * @param windows - override for the platform check; defaults to the current client.
  */
@@ -130,46 +204,44 @@ export function installFileLinkFix(ctx: Context, windows: boolean = isWindowsCli
     const sidebar = inner.get('sidebarRight' as never) as unknown as ResourceSidebar | undefined
     if (sidebar === undefined || typeof sidebar.openResource !== 'function') return
     const owner = Symbol('dsh-ops.file-link-fix.owner')
-    let record = Reflect.get(sidebar, PATCH_KEY) as PatchRecord | undefined
-    if (record !== undefined && record.owners.size === 0) {
-      // A previous disposal left this record behind because another layer sat
-      // on top of our wrapper. If our wrapper is back on top now, restore it
-      // and start over; otherwise keep the record and reuse our layer below.
-      if (restoreSidebar(sidebar, record)) {
-        Reflect.deleteProperty(sidebar, PATCH_KEY)
-        record = undefined
+    const existing = Reflect.get(sidebar, PATCH_KEY) as PatchRecord | undefined
+    const created = existing === undefined
+    const record: PatchRecord = existing ?? { owners: new Set<symbol>(), layers: [] }
+    const added: WrapperLayer[] = []
+    const ensureLayer = (key: SidebarMethod): boolean => {
+      // Reuse a layer of ours that is still on top; never stack two of ours.
+      if (record.layers.some(layer => layer.key === key && isOwnWrapper(sidebar, key, layer.wrapped))) return true
+      // Anything we recorded for this method is no longer on top: either a
+      // later wrapper covers it, or it was removed from the chain. Stop
+      // tracking it (it stays pass-through and retires itself if it ever
+      // resurfaces) and wrap whatever is current now.
+      for (let index = record.layers.length - 1; index >= 0; index--) {
+        if (record.layers[index].key === key) record.layers.splice(index, 1)
       }
+      const snapshot = readMethod(sidebar, key)
+      if (typeof snapshot.value !== 'function') return key === 'openResourceIn'
+      const layer = createLayer(sidebar, record, key, snapshot)
+      if (!Reflect.set(sidebar, key, layer.wrapped)) return false
+      record.layers.push(layer)
+      added.push(layer)
+      return true
     }
-    if (record !== undefined) {
-      record.owners.add(owner)
-    } else {
-      const openResource = readMethod(sidebar, 'openResource')
-      const openResourceIn = typeof sidebar.openResourceIn === 'function' ? readMethod(sidebar, 'openResourceIn') : undefined
-      const originalOpenResource = openResource.value as ResourceSidebar['openResource']
-      const originalOpenResourceIn = openResourceIn?.value as ResourceSidebar['openResourceIn']
-      const wrappedOpenResource = function (this: ResourceSidebar, address: unknown, options?: unknown): unknown {
-        return originalOpenResource.call(this, normalizeFileResourceAddress(address, true), options)
-      }
-      const wrappedOpenResourceIn = originalOpenResourceIn === undefined ? undefined
-        : function (this: ResourceSidebar, sessionId: unknown, address: unknown, options?: unknown): unknown {
-            return originalOpenResourceIn.call(this, sessionId, normalizeFileResourceAddress(address, true), options)
-          }
-      if (!Reflect.set(sidebar, 'openResource', wrappedOpenResource)) return
-      if (wrappedOpenResourceIn !== undefined && !Reflect.set(sidebar, 'openResourceIn', wrappedOpenResourceIn)) {
-        restoreMethod(sidebar, 'openResource', openResource, wrappedOpenResource)
-        return
-      }
-      record = { owners: new Set([owner]), openResource, openResourceIn, wrappedOpenResource, wrappedOpenResourceIn }
-      if (!Reflect.set(sidebar, PATCH_KEY, record)) {
-        restoreSidebar(sidebar, record)
-        return
-      }
+    if (!ensureLayer('openResource')) return
+    if (typeof sidebar.openResourceIn === 'function' && !ensureLayer('openResourceIn')) {
+      for (const layer of added) restoreMethod(sidebar, layer.key, layer.snapshot, layer.wrapped)
+      return
     }
-    const installed = record
+    record.owners.add(owner)
+    if (created && !Reflect.set(sidebar, PATCH_KEY, record)) {
+      record.owners.delete(owner)
+      for (const layer of added) restoreMethod(sidebar, layer.key, layer.snapshot, layer.wrapped)
+      return
+    }
     inner.effect(() => () => {
-      if (!installed.owners.delete(owner)) return
-      if (installed.owners.size > 0) return
-      if (restoreSidebar(sidebar, installed)) Reflect.deleteProperty(sidebar, PATCH_KEY)
+      if (!record.owners.delete(owner)) return
+      if (record.owners.size > 0) return
+      restoreExposedLayers(sidebar, record)
+      dropRecordIfEmpty(sidebar, record)
     }, 'dsh-ops: normalize Windows session file-resource addresses')
   })
 }
