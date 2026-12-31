@@ -65,9 +65,9 @@ Supported: Windows x64, Linux x64, and macOS 13+ on Apple Silicon or Intel
   installing, repairing and selecting a managed copy. PowerShell stays host-managed; its upgrade
   command previews the standard installation and requires `--yes` to execute.
 - On Windows, the client also normalizes session-scoped file-resource links before the preview
-  opens them: an extra `/` before a drive letter (`file/session/<id>//D:/...`) is removed, while
-  message text, session logs, files, other platforms' paths and query/fragment parameters stay
-  untouched. It is adapted from [xiaoneil's file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/main/file-link-fix)
+  opens them: extra `/` before a drive letter (`file/session/<id>//D:/...`) are collapsed to one
+  separator, while message text, session logs, files, other platforms' paths and query/fragment
+  parameters stay untouched. It is adapted from [xiaoneil's file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix)
   (MIT), installs through an optional `sidebarRight` scope and restores the original methods on unload.
 
 OPS publishes its own scoped tools and optional routing guidance; it does not rewrite the shared
@@ -140,7 +140,7 @@ The former `dsh-ops/background` component (FastCtx background jobs) has been rem
 
 ## Windows file-link normalization
 
-When the host provides the right-sidebar service (`sidebarRight`), the dsh-ops client normalizes session-scoped file resource addresses before it opens a preview: `dsh-resource://file/session/<sessionId>//D:/...` becomes `dsh-resource://file/session/<sessionId>/D:/...`. Only the extra `/` before a Windows drive letter is removed; paths on other platforms, HTTP(S) links, query strings and fragments stay untouched. The wrapper is installed through optional injection, so hosts without the service keep working, and the original methods return when the plugin is unloaded or disabled. Adapted from [xiaoneil/dsh-plugins file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/main/file-link-fix) (MIT). If the standalone plugin is installed too, you do not need both; uninstall it once upstream includes the fix.
+Enabled only on Windows clients (detected from `navigator.platform`, with user-agent and `process.platform` fallbacks). When the host provides the right-sidebar service (`sidebarRight`), the dsh-ops client normalizes session-scoped file resource addresses before it opens a preview: `dsh-resource://file/session/<sessionId>//D:/...` (and addresses with more slashes before the drive) becomes `dsh-resource://file/session/<sessionId>/D:/...`. Any run of extra `/` before a Windows drive letter collapses to one separator; paths on other platforms, HTTP(S) links, query strings and fragments stay untouched. The wrapper is installed through an optional `ctx.inject(['sidebarRight'], ...)` scope, so hosts without the service keep working; repeated activations share one wrapper layer, and the original `openResource` / `openResourceIn` methods return when the last activation is unloaded or disabled (own and inherited methods alike). Adapted from [xiaoneil/dsh-plugins file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix) (MIT). If the standalone plugin is installed too, you can uninstall it so the same address is not wrapped twice.
 
 ## Optional read-only OPS sidebar
 
@@ -185,7 +185,7 @@ Versions before 0.3.2 bundled and distributed [yc-duan](https://github.com/yc-du
 > accepts no liability of any kind arising from this distribution or
 > from anything built on top of it.
 
-The built-in Windows session file-link normalization is adapted from [xiaoneil](https://github.com/xiaoneil)'s [file-link-fix in dsh-plugins](https://github.com/xiaoneil/dsh-plugins/tree/main/file-link-fix) (MIT, Copyright (c) 2026 xiaoneil). The upstream license text is kept in [licenses/xiaoneil-dsh-file-link-fix/LICENSE](licenses/xiaoneil-dsh-file-link-fix/LICENSE); source and revision notes are in [NOTICE](NOTICE) and [PROVENANCE.md](docs/PROVENANCE.md).
+The built-in Windows session file-link normalization is adapted from [xiaoneil](https://github.com/xiaoneil)'s [file-link-fix in dsh-plugins](https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix) (MIT, Copyright (c) 2026 xiaoneil). The upstream license text is kept in [licenses/xiaoneil-dsh-file-link-fix/LICENSE](licenses/xiaoneil-dsh-file-link-fix/LICENSE); source and revision notes are in [NOTICE](NOTICE) and [PROVENANCE.md](docs/PROVENANCE.md).
 
 ## Maintainers
 

@@ -24,7 +24,7 @@
 
 - 在windows平台下：
   - 提供bash工具并隐藏pwsh工具，均可配置。本插件包随包提供约100mb的官方 Niubash 1.5.8 完整载荷，比300mb的git bash轻量60%，比1G的wsl轻量90%，并有约10%的性能与运行时间收益；同时可选使用本机gitbash或wsl
-  - 内置 Windows 会话文件链接修复：点击形如 `/D:/...` 的会话文件链接时，预览前自动去掉盘符前多余的前导斜杠，避免误报“文件不存在”；不修改消息文本、会话日志或磁盘文件
+  - 内置 Windows 会话文件链接修复：点击形如 `/D:/...` 的会话文件链接时，预览前自动折叠盘符前多余的斜杠，避免误报“文件不存在”；仅在 Windows 客户端启用，不修改消息文本、会话日志或磁盘文件
 - 在windows，linux，mac下：
   - 提供一系列常驻高级工具，大约增加约1000token的系统提示词，可关闭。高级工具会使用 [Tranquillitatis-Lab/ops-ga](https://github.com/Tranquillitatis-Lab/ops-ga) ，以及其他方案进行持续优化，并跟进最新的模型进展
   - 提供缓存友好的动态工具加载框架，可以按需加载面向具体场景的高级专项工具，可关闭
@@ -107,7 +107,7 @@ npx --yes dsh-ops@latest uninstall --profile desktop
 
 ## Windows 文件链接修复
 
-宿主提供右侧栏服务（`sidebarRight`）时，`dsh-ops` 的客户端会在打开会话级文件预览前，把 `dsh-resource://file/session/<会话 ID>//D:/...` 规范化为 `dsh-resource://file/session/<会话 ID>/D:/...`：只去掉 Windows 盘符前多余的一个 `/`，其他平台的路径、HTTP(S) 链接、查询参数与片段保持不变。修复通过可选注入安装：没有该服务的宿主照常运行，卸载或禁用插件后还原原方法。该功能改编自 [xiaoneil/dsh-plugins 的 file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/main/file-link-fix)（MIT）；若已单独安装该插件，无需重复安装，上游修复后可卸载。
+仅在 Windows 客户端（按 `navigator.platform` 判定，user-agent 与 `process.platform` 兜底）启用。宿主提供右侧栏服务（`sidebarRight`）时，`dsh-ops` 的客户端会在打开会话级文件预览前，把 `dsh-resource://file/session/<会话 ID>//D:/...`（以及盘符前有更多斜杠的写法）规范化为 `dsh-resource://file/session/<会话 ID>/D:/...`：盘符前多余的斜杠折叠为一个分隔符，其他平台的路径、HTTP(S) 链接、查询参数与片段保持不变。修复通过可选的 `ctx.inject(['sidebarRight'], ...)` 安装：没有该服务的宿主照常运行；多次激活共享同一层包装，最后一个激活卸载或禁用插件后还原原始 `openResource` / `openResourceIn`（自有属性与原型方法均能还原）。该功能改编自 [xiaoneil/dsh-plugins 的 file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix)（MIT）；若已单独安装该插件，可卸载它以免同一地址被包装两次。
 
 ## 可选 OPS 只读侧栏
 
@@ -188,7 +188,7 @@ dsh-ops与以下项目有协作关系
 > accepts no liability of any kind arising from this distribution or
 > from anything built on top of it.
 
-内置的 Windows 会话文件链接归一化改编自 [xiaoneil](https://github.com/xiaoneil) 的 [dsh-plugins/file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/main/file-link-fix)（MIT，Copyright (c) 2026 xiaoneil）。上游许可全文保留在 [licenses/xiaoneil-dsh-file-link-fix/LICENSE](licenses/xiaoneil-dsh-file-link-fix/LICENSE)，来源与修订记录见 [NOTICE](NOTICE) 与 [溯源记录](docs/PROVENANCE.md)。
+内置的 Windows 会话文件链接归一化改编自 [xiaoneil](https://github.com/xiaoneil) 的 [dsh-plugins/file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix)（MIT，Copyright (c) 2026 xiaoneil）。上游许可全文保留在 [licenses/xiaoneil-dsh-file-link-fix/LICENSE](licenses/xiaoneil-dsh-file-link-fix/LICENSE)，来源与修订记录见 [NOTICE](NOTICE) 与 [溯源记录](docs/PROVENANCE.md)。
 
 ## 维护团队
 
