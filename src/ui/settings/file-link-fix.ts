@@ -79,23 +79,40 @@ function readMethod(target: ResourceSidebar, key: SidebarMethod): MethodSnapshot
   return { own, value }
 }
 
-/** Put one method back the way it was found, through the same (possibly proxied) object. */
-function restoreMethod(target: ResourceSidebar, key: SidebarMethod, snapshot: MethodSnapshot): void {
-  if (snapshot.own === undefined) {
-    Reflect.deleteProperty(target, key)
-    return
-  }
-  if ('value' in snapshot.own) {
-    Reflect.set(target, key, snapshot.own.value)
-    return
-  }
-  Object.defineProperty(target, key, snapshot.own)
+/** Whether the raw own property is still the exact wrapper this record installed. */
+function isOwnWrapper(target: ResourceSidebar, key: SidebarMethod, wrapped: unknown): boolean {
+  const current = Object.getOwnPropertyDescriptor(target, key)
+  return current !== undefined && 'value' in current && current.value === wrapped
 }
 
-/** Restore both methods once no activation owns the wrapper any more. */
-function restoreSidebar(sidebar: ResourceSidebar, record: PatchRecord): void {
-  restoreMethod(sidebar, 'openResource', record.openResource)
-  if (record.openResourceIn !== undefined) restoreMethod(sidebar, 'openResourceIn', record.openResourceIn)
+/**
+ * Put one method back the way it was found, but only while the own property is
+ * still our wrapper. A third-party wrapper installed on top of ours (for
+ * example the standalone file-link-fix plugin) must survive our disposal.
+ * @returns true when nothing is left on top of our wrapper, so the record can go.
+ */
+function restoreMethod(target: ResourceSidebar, key: SidebarMethod, snapshot: MethodSnapshot, wrapped: unknown): boolean {
+  if (!isOwnWrapper(target, key, wrapped)) return false
+  if (snapshot.own === undefined) return Reflect.deleteProperty(target, key)
+  if ('value' in snapshot.own) return Reflect.set(target, key, snapshot.own.value)
+  try {
+    Object.defineProperty(target, key, snapshot.own)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Restore the methods that are still our own wrappers once no activation owns
+ * the record. If another layer sits on top of ours, leave it alone and report
+ * false so the record survives for a later activation to re-evaluate.
+ */
+function restoreSidebar(sidebar: ResourceSidebar, record: PatchRecord): boolean {
+  const openResourceDone = restoreMethod(sidebar, 'openResource', record.openResource, record.wrappedOpenResource)
+  const openResourceInDone = record.openResourceIn === undefined
+    || restoreMethod(sidebar, 'openResourceIn', record.openResourceIn, record.wrappedOpenResourceIn)
+  return openResourceDone && openResourceInDone
 }
 
 /**
@@ -114,6 +131,15 @@ export function installFileLinkFix(ctx: Context, windows: boolean = isWindowsCli
     if (sidebar === undefined || typeof sidebar.openResource !== 'function') return
     const owner = Symbol('dsh-ops.file-link-fix.owner')
     let record = Reflect.get(sidebar, PATCH_KEY) as PatchRecord | undefined
+    if (record !== undefined && record.owners.size === 0) {
+      // A previous disposal left this record behind because another layer sat
+      // on top of our wrapper. If our wrapper is back on top now, restore it
+      // and start over; otherwise keep the record and reuse our layer below.
+      if (restoreSidebar(sidebar, record)) {
+        Reflect.deleteProperty(sidebar, PATCH_KEY)
+        record = undefined
+      }
+    }
     if (record !== undefined) {
       record.owners.add(owner)
     } else {
@@ -130,7 +156,7 @@ export function installFileLinkFix(ctx: Context, windows: boolean = isWindowsCli
           }
       if (!Reflect.set(sidebar, 'openResource', wrappedOpenResource)) return
       if (wrappedOpenResourceIn !== undefined && !Reflect.set(sidebar, 'openResourceIn', wrappedOpenResourceIn)) {
-        restoreMethod(sidebar, 'openResource', openResource)
+        restoreMethod(sidebar, 'openResource', openResource, wrappedOpenResource)
         return
       }
       record = { owners: new Set([owner]), openResource, openResourceIn, wrappedOpenResource, wrappedOpenResourceIn }
@@ -143,8 +169,7 @@ export function installFileLinkFix(ctx: Context, windows: boolean = isWindowsCli
     inner.effect(() => () => {
       if (!installed.owners.delete(owner)) return
       if (installed.owners.size > 0) return
-      restoreSidebar(sidebar, installed)
-      Reflect.deleteProperty(sidebar, PATCH_KEY)
+      if (restoreSidebar(sidebar, installed)) Reflect.deleteProperty(sidebar, PATCH_KEY)
     }, 'dsh-ops: normalize Windows session file-resource addresses')
   })
 }

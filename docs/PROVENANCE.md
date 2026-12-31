@@ -34,13 +34,18 @@ Deltas from the upstream implementation, all local to dsh-ops:
   record stored on the service object under `Symbol.for('dsh-ops.file-link-fix.patch')`.
   The wrapper is installed once and restored only when the last owner is
   disposed, so any disposal order leaves a still-active activation working.
-- **Restoration without method identity.** Teardown records whether
-  `openResource` / `openResourceIn` were own properties (and their original
-  descriptors) and restores or deletes them accordingly. It never compares
-  `sidebar.openResource === wrapped`, because Cordis tracked services return a
-  fresh shadow proxy per read; a raw own property is written or deleted
-  through the same object. Restoring a prototype method deletes the own
-  wrapper instead of pinning a copy on the instance.
+- **Restoration without method identity, without clobbering other layers.**
+  Teardown records whether `openResource` / `openResourceIn` were own
+  properties (and their original descriptors) and restores or deletes them
+  accordingly, but only while the raw own property is still exactly this
+  record's wrapper. It never compares `sidebar.openResource === wrapped`,
+  because Cordis tracked services return a fresh shadow proxy per read; the
+  comparison is made against `Object.getOwnPropertyDescriptor(target, key).value`.
+  A third-party wrapper installed on top of ours (for example the standalone
+  `file-link-fix` plugin) is left untouched; the record stays with zero owners
+  until the next dsh-ops activation re-evaluates or re-installs its layer.
+  Restoring a prototype method deletes the own wrapper instead of pinning a
+  copy on the instance.
 
 Only the address passed to the preview controller changes; message text,
 session logs, files on disk, HTTP(S) links and query/fragment parameters are
@@ -68,7 +73,7 @@ license text is kept in `licenses/xiaoneil-dsh-file-link-fix/LICENSE`.
 - **仅 Windows 启用。** 只有 `isWindowsClientPlatform()` 为真时才安装包装并执行规范化：以 `navigator.platform`（`/^win/i`）为准，回退到 `navigator.userAgent` 含 `Windows`，再回退到 `process.platform === 'win32'`。POSIX 客户端上 `/D:/repo/a.ts` 是合法路径，原样保留。
 - **任意数量多余斜杠。** 正则 `^(dsh-resource:\/\/file\/session\/[^/?#]+\/)\/+([A-Za-z]:\/)`，替换为 `$1$2`，因此 `//D:/...` 与 `///D:/...` 都变为 `/D:/...`；盘符前只有一个 `/`、其他资源根、嵌套路径、HTTP(S) 链接与查询/片段参数均不变。
 - **引用计数激活。** 每次激活向服务对象上 `Symbol.for('dsh-ops.file-link-fix.patch')` 记录里的 owner 集合添加一个 token；包装只安装一层，最后一个 owner 释放时才还原，因此任意卸载顺序下仍在激活的实例都能继续生效。
-- **不依赖函数身份还原。** 卸载时依据记录的原始自有属性描述符（或“原本来自原型”）写回或删除属性，不比较 `sidebar.openResource === wrapped`——Cordis tracked 服务每次读取方法都会返回新的 shadow 代理；通过同一对象写入或删除 raw 自有属性，原型方法则删除自有包装而不是把副本钉在实例上。
+- **不依赖函数身份还原，也不误删其他包装层。** 卸载时依据记录的原始自有属性描述符（或“原本来自原型”）写回或删除属性，但仅当 raw 自有属性仍恰好等于本记录的包装函数时才动手。不比较 `sidebar.openResource === wrapped`——Cordis tracked 服务每次读取方法都会返回新的 shadow 代理；比较对象是 `Object.getOwnPropertyDescriptor(target, key).value`。叠加在本层之上的第三方包装（例如独立安装的 `file-link-fix`）不会被移除；记录以零 owner 保留，直到下一次 dsh-ops 激活重新判断或重新安装自己的一层。原型方法则删除自有包装而不是把副本钉在实例上。
 
 仅改变传给预览控制器的地址，不改消息文本、会话日志、磁盘文件、HTTP(S) 链接和查询/片段参数。
 包的 `dsh.client.inject` 增加 `@deepseek-ai/dsh-client-ui-sidebar-right`（与上游插件一致），让宿主

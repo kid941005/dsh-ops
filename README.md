@@ -107,7 +107,7 @@ npx --yes dsh-ops@latest uninstall --profile desktop
 
 ## Windows 文件链接修复
 
-仅在 Windows 客户端（按 `navigator.platform` 判定，user-agent 与 `process.platform` 兜底）启用。宿主提供右侧栏服务（`sidebarRight`）时，`dsh-ops` 的客户端会在打开会话级文件预览前，把 `dsh-resource://file/session/<会话 ID>//D:/...`（以及盘符前有更多斜杠的写法）规范化为 `dsh-resource://file/session/<会话 ID>/D:/...`：盘符前多余的斜杠折叠为一个分隔符，其他平台的路径、HTTP(S) 链接、查询参数与片段保持不变。修复通过可选的 `ctx.inject(['sidebarRight'], ...)` 安装：没有该服务的宿主照常运行；多次激活共享同一层包装，最后一个激活卸载或禁用插件后还原原始 `openResource` / `openResourceIn`（自有属性与原型方法均能还原）。该功能改编自 [xiaoneil/dsh-plugins 的 file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix)（MIT）；若已单独安装该插件，可卸载它以免同一地址被包装两次。
+仅在 Windows 客户端（按 `navigator.platform` 判定，user-agent 与 `process.platform` 兜底）启用。宿主提供右侧栏服务（`sidebarRight`）时，`dsh-ops` 的客户端会在打开会话级文件预览前，把 `dsh-resource://file/session/<会话 ID>//D:/...`（以及盘符前有更多斜杠的写法）规范化为 `dsh-resource://file/session/<会话 ID>/D:/...`：盘符前多余的斜杠折叠为一个分隔符，其他平台的路径、HTTP(S) 链接、查询参数与片段保持不变。修复通过可选的 `ctx.inject(['sidebarRight'], ...)` 安装：没有该服务的宿主照常运行；多次激活共享同一层包装，最后一个激活卸载或禁用插件后还原原始 `openResource` / `openResourceIn`（自有属性与原型方法均能还原）。卸载只移除仍属于本插件的那一层：如果其他插件在 dsh-ops 之后又包了一层（例如独立安装的 `file-link-fix`），停用 dsh-ops 不会动对方的包装层，再次启用时 dsh-ops 会重新建立自己的一层。该功能改编自 [xiaoneil/dsh-plugins 的 file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix)（MIT）；若已单独安装该插件，可卸载它以免同一地址被包装两次。
 
 ## 可选 OPS 只读侧栏
 
