@@ -21,10 +21,6 @@ interface RemoteHost {
 export const name = 'dsh-ops-settings'
 export const inject = ['slots', 'locale', 'remote']
 export async function apply(ctx: Context): Promise<void> {
-  // Windows session file links may arrive with an extra slash before the drive
-  // letter; normalize them at the right-sidebar boundary when that service is
-  // present. Registration is optional, so hosts without it keep working.
-  installFileLinkFix(ctx)
   ctx.effect(() => ctx.locale.register('dshOps', { en, zh }), 'dsh-ops: settings dictionaries')
   // Reach the remote through the service object, not through `ctx.remote.*`: the
   // dotted property is traced and only readable from a context that injects that
@@ -46,13 +42,28 @@ export async function apply(ctx: Context): Promise<void> {
   const lookup = (): RuntimeRemote | undefined => ctx.get('remote:opsSettings') as RuntimeRemote | undefined
   let mounted: RuntimeRemote | undefined
   try { mounted = lookup() } catch { mounted = undefined }
+  // File-resource addresses are resolved by the Host file system, so the Host's
+  // platform decides whether Windows normalization applies; the client platform
+  // is only a fallback when the Host cannot answer. An older Host without
+  // `hostPlatform` (or a failed call) falls back silently instead of failing.
+  let hostPlatform: string | undefined
+  if (mounted !== undefined && typeof mounted.hostPlatform === 'function') {
+    try {
+      const answer = await mounted.hostPlatform()
+      if (answer.ok) hostPlatform = answer.value
+    } catch { hostPlatform = undefined }
+  }
+  // Windows session file links may arrive with an extra slash before the drive
+  // letter; normalize them at the right-sidebar boundary when that service is
+  // present. Registration is optional, so hosts without it keep working.
+  installFileLinkFix(ctx, hostPlatform === undefined ? {} : { platform: hostPlatform })
   // The components already treat a thrown call as a reported failure, so the
   // fallback throws rather than inventing a remote error envelope.
   const reason = mounted === undefined
     ? `dsh-ops: the opsSettings remote is unavailable${mountError === undefined ? '' : `: ${mountError}`}`
     : ''
   const miss = async (): Promise<never> => { throw new Error(reason) }
-  const api: RuntimeRemote = mounted ?? { snapshot: miss, plan: miss, select: miss, installProgress: miss, execute: miss, applyDefaultPreset: miss, restoreConfig: miss,
+  const api: RuntimeRemote = mounted ?? { hostPlatform: miss, snapshot: miss, plan: miss, select: miss, installProgress: miss, execute: miss, applyDefaultPreset: miss, restoreConfig: miss,
     maintain: miss, wizardTarget: miss, wizardModels: miss, wizardRun: miss, wizardApply: miss, wizardRemember: miss, wizardPins: miss, wizardSetPins: miss,
     pwsh7Status: miss, pwsh7Report: miss }
   function Configuration(props: SettingsProps) {

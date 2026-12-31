@@ -165,6 +165,7 @@ await test('real gateway validates exact named inputs before action and withdraw
     await assert.rejects(invoke('installProgress', { id: 'bad' }), /failed boundary validation/)
     await assert.rejects(invoke('installProgress', { id: 'a'.repeat(36), path: 'other' }), /unexpected/)
     assert.equal(await invoke('installProgress', { id: 'a'.repeat(36) }), null)
+    assert.equal(await invoke('hostPlatform', {}), 'win32')
     // The selection is one strict object; the legacy bare string and stray keys are refused.
     await assert.rejects(invoke('select', { source: 'niubash' }), /args fields do not match the descriptor/)
     await assert.rejects(invoke('select', { selection: { source: 'niubash', path: 'x' } }), /failed boundary validation/)

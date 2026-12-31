@@ -78,6 +78,8 @@ export interface RuntimeSelectionRequest {
 }
 export interface RuntimeRemote extends WizardRemote {
   maintain(request: MaintenanceRequest, signal?: AbortSignal): Promise<RemoteResult<MaintenanceReport>>
+  /** The operating system of the Host process (Node's `process.platform`). */
+  hostPlatform(): Promise<RemoteResult<string>>
   snapshot(): Promise<RemoteResult<RuntimeSnapshot>>
   plan(action: RuntimeAction): Promise<RemoteResult<RuntimePlan>>
   select(selection: RuntimeSelectionRequest): Promise<RemoteResult<RuntimeSelection>>
@@ -148,7 +150,7 @@ function method(name: string, parameter?: { wire: string; codec: TypertCodec }, 
   }
 }
 export const RUNTIME_DESCRIPTORS: readonly InvocationDescriptor[] = Object.freeze([
-  method('snapshot'), method('plan', { wire: 'action', codec: codec('RuntimeAction', parseAction) }),
+  method('hostPlatform'), method('snapshot'), method('plan', { wire: 'action', codec: codec('RuntimeAction', parseAction) }),
   method('select', { wire: 'selection', codec: codec('BashSelection', parseSelection) }),
   method('installProgress', { wire: 'id', codec: codec('RuntimePlanId', planId) }),
   method('execute', { wire: 'id', codec: codec('RuntimePlanId', planId) }, true),

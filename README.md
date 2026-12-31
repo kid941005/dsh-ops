@@ -24,7 +24,7 @@
 
 - 在windows平台下：
   - 提供bash工具并隐藏pwsh工具，均可配置。本插件包随包提供约100mb的官方 Niubash 1.5.8 完整载荷，比300mb的git bash轻量60%，比1G的wsl轻量90%，并有约10%的性能与运行时间收益；同时可选使用本机gitbash或wsl
-  - 内置 Windows 会话文件链接修复：点击形如 `/D:/...` 的会话文件链接时，预览前自动折叠盘符前多余的斜杠，避免误报“文件不存在”；仅在 Windows 客户端启用，不修改消息文本、会话日志或磁盘文件
+  - 内置 Windows 会话文件链接修复：点击形如 `/D:/...` 的会话文件链接时，预览前自动折叠盘符前多余的斜杠，避免误报“文件不存在”；仅在宿主报告为 Windows 时启用（宿主不可用时回退到客户端平台），不修改消息文本、会话日志或磁盘文件
 - 在windows，linux，mac下：
   - 提供一系列常驻高级工具，大约增加约1000token的系统提示词，可关闭。高级工具会使用 [Tranquillitatis-Lab/ops-ga](https://github.com/Tranquillitatis-Lab/ops-ga) ，以及其他方案进行持续优化，并跟进最新的模型进展
   - 提供缓存友好的动态工具加载框架，可以按需加载面向具体场景的高级专项工具，可关闭
@@ -107,7 +107,7 @@ npx --yes dsh-ops@latest uninstall --profile desktop
 
 ## Windows 文件链接修复
 
-仅在 Windows 客户端（按 `navigator.platform` 判定，user-agent 与 `process.platform` 兜底）启用。宿主提供右侧栏服务（`sidebarRight`）时，`dsh-ops` 的客户端会在打开会话级文件预览前，把 `dsh-resource://file/session/<会话 ID>//D:/...`（以及盘符前有更多斜杠的写法）规范化为 `dsh-resource://file/session/<会话 ID>/D:/...`：盘符前多余的斜杠折叠为一个分隔符，其他平台的路径、HTTP(S) 链接、查询参数与片段保持不变。修复通过可选的 `ctx.inject(['sidebarRight'], ...)` 安装：没有该服务的宿主照常运行；同一服务对象上的多次激活共享一份状态（模块内以原始服务对象为键的 `WeakMap`），最后一个激活卸载或禁用插件时还原所有当前露在顶部的本插件包装层（`openResource` / `openResourceIn` 的自有属性与原型方法均能还原）。每个包装函数带一个不可枚举的私有标记，因此即使第三方通过 Cordis tracked 代理读取并保存的是 shadow 代理、卸载时再把它写回，也能认出那仍是本插件的层。卸载只移除仍属于本插件的层：如果其他插件在 dsh-ops 之后又包了一层（例如独立安装的 `file-link-fix`），停用 dsh-ops 不会动对方的包装层；被盖住的 dsh-ops 层留在原位但进入休眠（不再规范化地址），等对方卸载、它重新浮到顶部后，首次调用时自动还原原始方法并退役。活跃性由共享的 owner 计数决定，而不取决于某一层是否在顶部：后一次激活仍存活时第三方卸载把旧休眠层写回，该层会按共享计数恢复规范化，不会出现“插件仍启用但地址不再修复”的空窗。再次启用 dsh-ops 时，若自己的层仍在顶部则直接复用，否则在当前方法之上重新安装一层（即使只有一个方法被盖住，两个方法都会重新建立）。安装是事务性的：任一方法包装失败会回滚已装好的层，不会把无操作 setter 之类的写入误判为成功；服务对象上的 `Symbol.for('dsh-ops.file-link-fix.patch')` 只是活跃期间的状态镜像，被外部覆盖或伪造不影响内部状态，全部激活结束且没有剩余层后会自动移除。该功能改编自 [xiaoneil/dsh-plugins 的 file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix)（MIT）；若已单独安装该插件，可卸载它以免同一地址被包装两次。
+当宿主报告为 Windows（由 `dsh-ops` 的 `opsSettings.hostPlatform` 远程方法读取；宿主不可用时回退到客户端 `navigator.platform`、user-agent 与 `process.platform`）且提供右侧栏服务（`sidebarRight`）时，`dsh-ops` 的客户端会在打开会话级文件预览前，把 `dsh-resource://file/session/<会话 ID>//D:/...`（以及盘符前有更多斜杠的写法）规范化为 `dsh-resource://file/session/<会话 ID>/D:/...`：盘符前多余的斜杠折叠为一个分隔符，其他平台的路径、HTTP(S) 链接、查询参数与片段保持不变。是否修复由宿主文件系统决定，因为地址最终在宿主上解析；因此远程 Web 界面连到 Windows 宿主时也会生效，而 POSIX 宿主上合法的 `/D:/repo/a.ts` 不会被改动。修复通过可选的 `ctx.inject(['sidebarRight'], ...)` 安装：没有该服务的宿主照常运行。同一服务对象上的多次激活共享一份状态（模块内以原始服务对象为键的 `WeakMap`，随服务对象释放），每次激活登记一个 owner；只要还有 owner 存活，本插件的包装就规范化地址，最后一个激活卸载时只还原仍精确等于本插件包装函数的自有属性（原型方法则删除自有包装），因此不会移除叠加在其上的第三方包装层（例如独立安装的 `file-link-fix`）。被盖住的本插件层留在调用链中原位，owner 归零后进入休眠：直通地址、不再规范化，等对方卸载使它重新浮到顶部后，首次调用时还原原始方法。识别只依赖函数身份，不使用任何标记，所以第三方用 `Proxy` 包住本插件包装函数也不会被误删。安装是事务性的：getter/setter 访问器、只读属性、被拒绝或被静默吞掉的写入都会让本次激活回滚并撤销 owner，不会留下残留包装。已知边界：其他插件在 dsh-ops 活跃期间直接覆盖方法会把本插件层移出调用链（下次激活会重新包装）；其他插件卸载时若无条件写回它加载时看到的旧函数，可能让已休眠的本插件层重新浮到顶部，此时它只在仍有 owner 存活时规范化，否则直通并在首次调用时退役。该功能改编自 [xiaoneil/dsh-plugins 的 file-link-fix](https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix)（MIT）；若已单独安装该插件，可卸载它以免同一地址被包装两次。
 
 ## 可选 OPS 只读侧栏
 

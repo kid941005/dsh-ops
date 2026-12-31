@@ -128,6 +128,15 @@ export class RuntimeActions {
       ? { status: 'unavailable', models: [], note: 'the catalog wizard is not mounted in this deployment' }
       : this.options.wizard.remember(choice)
   }
+  /**
+   * The operating system of the Host process. File-resource addresses are
+   * resolved by the Host file system, so the browser half asks the Host whether
+   * Windows path normalization applies instead of trusting its own platform.
+   * @returns Node's `process.platform` value for the Host.
+   */
+  hostPlatform(): string {
+    return this.options.platform
+  }
   snapshot(): RuntimeSnapshot {
     const powerShell = hostPwshUpgradePlan(this.options)
     const modes = this.modeViews()

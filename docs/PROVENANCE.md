@@ -20,11 +20,17 @@ keeps running, and disposing the scope or bundle restores the original
 
 Deltas from the upstream implementation, all local to dsh-ops:
 
-- **Windows only.** The fix is installed, and the normalizer runs, only when
-  `isWindowsClientPlatform()` is true: `navigator.platform` is authoritative
-  (`/^win/i`), then `navigator.userAgent` containing `Windows`, then
-  `process.platform === 'win32'`. On POSIX clients a path such as
-  `/D:/repo/a.ts` is legitimate and is left verbatim.
+- **Host platform decides; Windows only.** The fix is installed, and the
+  normalizer runs, only when the Host reports Windows. The client reads the
+  Host platform through the `opsSettings.hostPlatform` remote method (added to
+  the existing `RuntimeRemote` contract and implemented by
+  `RuntimeActions`); when the Host cannot answer (older Host without the
+  method, a failed call, or no mounted remote) it falls back to
+  `isWindowsClientPlatform()`: `navigator.platform` first (`/^win/i`), then a
+  `navigator.userAgent` containing `Windows`, then `process.platform === 'win32'`.
+  The address is resolved by the Host file system, so a remote Web GUI attached
+  to a Windows Host is fixed too, while a legitimate POSIX path such as
+  `/D:/repo/a.ts` on a POSIX Host is left verbatim.
 - **Any run of extra slashes.** The regular expression is
   `^(dsh-resource:\/\/file\/session\/[^/?#]+\/)\/+([A-Za-z]:\/)` and the
   replacement is `$1$2`, so `//D:/...` and `///D:/...` both become `/D:/...`.
@@ -34,35 +40,40 @@ Deltas from the upstream implementation, all local to dsh-ops:
   adds an owner token to a shared state kept in a module-level
   `WeakMap<object, PatchState>` keyed by the raw service object (a Cordis
   tracked proxy is resolved through `Symbol.for('cordis.original')`), so fresh
-  tracked proxies never split the bookkeeping. The wrapper is installed once and
-  exposed layers are restored only when the last owner is disposed, so any
-  disposal order leaves a still-active activation working.
-- **Layered restoration with a private wrapper token.** Each state keeps one
+  tracked proxies never split the bookkeeping and the entry is released with
+  the service object. While any owner is alive the wrapper normalizes; when
+  the last owner is disposed, every layer that is still the exact exposed own
+  property is restored, so any disposal order leaves a still-active activation
+  working.
+- **Exact-identity restoration, no markers.** Each state keeps at most one
   layer per wrapped method (`openResource`, optional `openResourceIn`) with the
-  method's original own descriptor (or the fact that it was inherited) and the
-  wrapper function. Every wrapper carries a non-enumerable token
-  (`LAYER_MARK`); a layer is recognised by that token or by identity, never by
-  comparing `sidebar.openResource === wrapped` (Cordis tracked services return a
-  fresh shadow proxy per read, and a third party may save that shadow proxy and
-  write it back on unload; shadow proxies forward symbol properties, so the
-  token still matches). A method is restored or deleted only while the raw own
-  property is still that layer of ours. A third-party wrapper installed on top
-  of ours (for example the standalone `file-link-fix` plugin) is left
-  untouched. A layer covered by that wrapper stays in place and goes dormant
-  when the owner count reaches zero: calls pass addresses through unchanged,
-  and when the layer resurfaces at the top its first call restores the original
-  method and retires it. Liveness follows the shared owner count rather than
-  position in the stack: if a third-party unload resurrects an older dormant
-  layer while a later activation is still alive, that layer resumes
-  normalizing. A later dsh-ops activation reuses a layer still exposed at the
-  top, or installs fresh layers above the current methods (covering both
-  methods when either was covered). Installation is transactional: a rejected
-  or silently ignored write rolls back the layers of that activation and drops
-  our owner token. The `Symbol.for('dsh-ops.file-link-fix.patch')` property on
-  the service is only a mirror of the live state, removed as soon as the last
-  activation ends; overwriting or forging it does not affect the internal
-  state. Restoring a prototype method deletes the own wrapper instead of
-  pinning a copy on the instance.
+  method's original own data-property descriptor (or the fact that it was
+  inherited) and the wrapper function. A layer is recognised only by exact
+  function identity on the raw own data property; no marker is attached to the
+  wrapper and `sidebar.openResource === wrapped` is never compared through a
+  tracked proxy. A third-party wrapper installed on top of ours (for example
+  the standalone `file-link-fix` plugin) is therefore never removed, and a
+  third-party `Proxy` around our wrapper is never mistaken for our layer. A
+  covered layer stays in the call chain through its closure; once no owner is
+  alive it passes addresses through unchanged, and when it resurfaces at the
+  top its first call restores the original method. A later dsh-ops activation
+  reuses a layer that is still exposed, or installs fresh layers above the
+  current methods. Restoring an inherited method deletes the own wrapper
+  instead of pinning a copy on the instance.
+- **Transactional installation.** Accessor-backed methods (getter/setter) and
+  read-only data properties are refused rather than written into a backing
+  store that could not be put back; every write is verified on the raw own
+  property, so a rejected write or a silently swallowed no-op setter is not
+  mistaken for success. Any failure rolls back the layers of that activation
+  and drops its owner token; an exception thrown while reading or writing a
+  method is caught, rolled back and rethrown without leaving a stray owner or
+  wrapper behind.
+- **Known limits.** Another plugin that unconditionally overwrites the method
+  while dsh-ops is active removes our layer from the chain until the next
+  activation. Another plugin whose unload writes back whatever function it saw
+  at load time can resurrect an older dormant layer of ours; that layer follows
+  the shared owner count, so it normalizes while an activation is alive and
+  otherwise passes through and retires on its first call.
 
 Only the address passed to the preview controller changes; message text,
 session logs, files on disk, HTTP(S) links and query/fragment parameters are
@@ -87,10 +98,12 @@ license text is kept in `licenses/xiaoneil-dsh-file-link-fix/LICENSE`.
 
 相对上游实现的本地差异：
 
-- **仅 Windows 启用。** 只有 `isWindowsClientPlatform()` 为真时才安装包装并执行规范化：以 `navigator.platform`（`/^win/i`）为准，回退到 `navigator.userAgent` 含 `Windows`，再回退到 `process.platform === 'win32'`。POSIX 客户端上 `/D:/repo/a.ts` 是合法路径，原样保留。
+- **由宿主平台决定，仅 Windows 启用。** 只有宿主报告为 Windows 时才安装包装并执行规范化。客户端通过 `opsSettings.hostPlatform` 远程方法读取宿主平台（加入现有 `RuntimeRemote` 契约，由 `RuntimeActions` 实现）；宿主无法回答时（旧宿主没有该方法、调用失败或没有已挂载的 remote）回退到 `isWindowsClientPlatform()`：先看 `navigator.platform`（`/^win/i`），再看 `navigator.userAgent` 是否含 `Windows`，最后看 `process.platform === 'win32'`。地址由宿主文件系统解析，因此远程 Web 界面连到 Windows 宿主时同样修复，而 POSIX 宿主上合法的 `/D:/repo/a.ts` 原样保留。
 - **任意数量多余斜杠。** 正则 `^(dsh-resource:\/\/file\/session\/[^/?#]+\/)\/+([A-Za-z]:\/)`，替换为 `$1$2`，因此 `//D:/...` 与 `///D:/...` 都变为 `/D:/...`；盘符前只有一个 `/`、其他资源根、嵌套路径、HTTP(S) 链接与查询/片段参数均不变。
-- **以模块级 WeakMap 实现的引用计数激活。** 每次激活向共享状态的 owner 集合添加一个 token；共享状态保存在模块级 `WeakMap<object, PatchState>` 中，以原始服务对象为键（Cordis tracked 代理通过 `Symbol.for('cordis.original')` 解析到 raw），因此每次新建的 tracked 代理不会分裂记账。包装只安装一层，最后一个 owner 释放时才还原当前露在顶部的层，因此任意卸载顺序下仍在激活的实例都能继续生效。
-- **带私有包装 token 的分层还原。** 每份状态为被包装的方法（`openResource` 与可选的 `openResourceIn`）各保存一层：原始自有属性描述符（或“原本来自原型”）与包装函数。每个包装函数带一个不可枚举的 token（`LAYER_MARK`）；识别一层靠该 token 或函数身份，从不比较 `sidebar.openResource === wrapped`（Cordis tracked 服务每次读取方法都返回新的 shadow 代理，第三方也可能保存该 shadow 代理并在卸载时写回；shadow 代理会转发 symbol 属性，因此 token 仍然匹配）。仅当 raw 自有属性仍是本插件的该层时才写回或删除。叠加在本层之上的第三方包装（例如独立安装的 `file-link-fix`）不会被移除；被它盖住的层留在原位，在 owner 计数归零后进入休眠（调用直通、不再规范化地址），重新浮到顶部后首次调用会还原原始方法并退役。活跃性取决于共享的 owner 计数而不是层在栈中的位置：后一次激活仍存活时，第三方卸载使较早的休眠层复活，该层会恢复规范化。再次激活 dsh-ops 时，若某层仍在顶部则复用，否则在当前方法之上重新安装（任一方法被盖住时两个方法都会重新建立）。安装是事务性的：被拒绝或被静默忽略的写入会回滚本次激活已装的层并撤销本插件的 owner token。服务对象上的 `Symbol.for('dsh-ops.file-link-fix.patch')` 只是活跃状态的镜像，最后一次激活结束时即移除；覆盖或伪造它不影响内部状态。原型方法则删除自有包装而不是把副本钉在实例上。
+- **以模块级 WeakMap 实现的引用计数激活。** 每次激活向共享状态的 owner 集合添加一个 token；共享状态保存在模块级 `WeakMap<object, PatchState>` 中，以原始服务对象为键（Cordis tracked 代理通过 `Symbol.for('cordis.original')` 解析到 raw），因此每次新建的 tracked 代理不会分裂记账，条目随服务对象一起释放。只要还有 owner 存活就执行规范化；最后一个 owner 释放时还原所有仍精确等于本插件包装函数的自有属性，因此任意卸载顺序下仍在激活的实例都能继续生效。
+- **只按函数身份还原，不附加标记。** 每份状态为被包装的方法（`openResource` 与可选的 `openResourceIn`）至多保存一层：原始自有数据属性描述符（或“原本来自原型”）与包装函数。识别一层只看 raw 自有数据属性上的函数是否精确等于本插件的包装函数；包装函数不携带任何标记，也不通过 tracked 代理比较 `sidebar.openResource === wrapped`。因此叠加在本层之上的第三方包装（例如独立安装的 `file-link-fix`）不会被移除，第三方用 `Proxy` 包住本插件包装函数也不会被误认。被盖住的层通过闭包留在调用链中；owner 归零后它直通地址、不再规范化，等它重新浮到顶部后首次调用会还原原始方法。再次激活 dsh-ops 时，若某层仍在顶部则复用，否则在当前方法之上重新安装一层。原型方法则删除自有包装，而不是把副本钉在实例上。
+- **事务性安装。** 访问器属性（getter/setter）与只读数据属性会被拒绝，避免写入无法还原的后备存储；每次写入后都在 raw 自有属性上核验，因此被拒绝的写入或被静默吞掉的空操作 setter 不会被误判为成功。任一步失败都会回滚本次激活已装的层并撤销其 owner token；读取或写入方法时抛出的异常会被捕获、回滚后重新抛出，不留下游离的 owner 或包装。
+- **已知边界。** 其他插件在 dsh-ops 活跃期间无条件覆盖方法，会把本插件层移出调用链，直到下次激活才重新包装。其他插件卸载时若无条件写回它加载时看到的函数，可能让较早的休眠层重新浮到顶部；该层遵循共享的 owner 计数，仍有激活时继续规范化，否则直通并在首次调用时退役。
 
 仅改变传给预览控制器的地址，不改消息文本、会话日志、磁盘文件、HTTP(S) 链接和查询/片段参数。
 包的 `dsh.client.inject` 增加 `@deepseek-ai/dsh-client-ui-sidebar-right`（与上游插件一致），让宿主

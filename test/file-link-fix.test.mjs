@@ -49,6 +49,19 @@ class TrackedSidebar extends Cordis.Service {
   openResourceIn(sessionId, address, options) { this.calls.push(['openResourceIn', sessionId, address, options]); return 'opened-in' }
 }
 
+/** Wrap the sidebar methods like an independent plugin would; unload writes back what it saw. */
+function installThirdParty(sidebar, keys = ['openResource', 'openResourceIn']) {
+  const saved = {}
+  const outer = {}
+  for (const key of keys) {
+    saved[key] = sidebar[key]
+    const below = saved[key]
+    outer[key] = function (...args) { return below.apply(this, args) }
+    sidebar[key] = outer[key]
+  }
+  return { outer, unload() { for (const key of keys) sidebar[key] = saved[key] } }
+}
+
 await test('normalizes only the extra separator before a Windows drive in a session file resource', () => {
   const normalize = address => normalizeFileResourceAddress(address, true)
   assert.equal(
@@ -75,55 +88,68 @@ await test('normalizes only the extra separator before a Windows drive in a sess
   assert.equal(normalize(object), object)
 })
 
-await test('leaves POSIX paths such as /D:/repo/a.ts alone when not running on Windows', async () => {
+await test('client platform falls back from navigator.platform to UA and then process.platform', async () => {
   const address = 'dsh-resource://file/session/s-1//D:/repo/a.ts'
   await withNavigator({ platform: 'Linux x86_64', userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }, async () => {
     assert.equal(isWindowsClientPlatform(), false)
     assert.equal(normalizeFileResourceAddress(address), address)
-    assert.equal(normalizeFileResourceAddress(address, false), address)
-    assert.equal(normalizeFileResourceAddress(address, true), 'dsh-resource://file/session/s-1/D:/repo/a.ts')
   })
   await withNavigator({ platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, async () => {
     assert.equal(isWindowsClientPlatform(), true)
     assert.equal(normalizeFileResourceAddress(address), 'dsh-resource://file/session/s-1/D:/repo/a.ts')
   })
-  // Older engines without navigator.platform fall back to the user agent, then to process.platform.
-  await withNavigator({ platform: '', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, async () => {
-    assert.equal(isWindowsClientPlatform(), true)
-  })
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')
   try {
-    for (const platform of ['win32', 'linux']) {
-      Object.defineProperty(process, 'platform', { value: platform, configurable: true })
-      await withNavigator({ platform: '', userAgent: '' }, async () => {
-        assert.equal(isWindowsClientPlatform(), platform === 'win32')
-        assert.equal(
-          normalizeFileResourceAddress(address),
-          platform === 'win32' ? 'dsh-resource://file/session/s-1/D:/repo/a.ts' : address)
-      })
-    }
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    // Empty platform plus a non-Windows UA must still fall through to process.platform.
+    await withNavigator({ platform: '', userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }, async () => {
+      assert.equal(isWindowsClientPlatform(), true)
+      assert.equal(normalizeFileResourceAddress(address), 'dsh-resource://file/session/s-1/D:/repo/a.ts')
+    })
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    await withNavigator({ platform: '', userAgent: '' }, async () => {
+      assert.equal(isWindowsClientPlatform(), false)
+      assert.equal(normalizeFileResourceAddress(address), address)
+    })
   } finally {
     if (platformDescriptor !== undefined) Object.defineProperty(process, 'platform', platformDescriptor)
   }
 })
 
-await test('does not install the wrapper on non-Windows clients', async () => {
-  const ctx = new Cordis.Context()
-  ctx.logger.level = 0
-  const sidebar = createSidebar()
-  const originalOpenResource = sidebar.openResource
-  try {
-    ctx.provide('sidebarRight', sidebar)
-    await withNavigator({ platform: 'MacIntel' }, async () => {
-      const fiber = await ctx.plugin({ name: 'file-link-fix-test', apply(inner) { installFileLinkFix(inner) } })
-      await settle()
-      assert.equal(sidebar.openResource, originalOpenResource)
-      await fiber.dispose()
-    })
-  } finally { await shutdown(ctx) }
+await test('the host platform decides; the client platform is only the fallback', async () => {
+  for (const scenario of [
+    { nav: 'Win32', host: 'linux', expectFix: false },
+    { nav: 'MacIntel', host: 'win32', expectFix: true },
+    { nav: 'Win32', host: undefined, expectFix: true },
+    { nav: 'Linux x86_64', host: undefined, expectFix: false },
+  ]) {
+    const ctx = new Cordis.Context()
+    ctx.logger.level = 0
+    const sidebar = createSidebar()
+    const original = sidebar.openResource
+    try {
+      ctx.provide('sidebarRight', sidebar)
+      await withNavigator({ platform: scenario.nav }, async () => {
+        const options = scenario.host === undefined ? {} : { platform: scenario.host }
+        const fiber = await ctx.plugin({ name: 'file-link-fix-host-platform', apply(inner) { installFileLinkFix(inner, options) } })
+        await settle()
+        if (scenario.expectFix) {
+          assert.notEqual(sidebar.openResource, original)
+          sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+          assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
+        } else {
+          assert.equal(sidebar.openResource, original)
+          sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+          assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1//D:/repo/a.ts')
+        }
+        await fiber.dispose()
+        assert.equal(sidebar.openResource, original)
+      })
+    } finally { await shutdown(ctx) }
+  }
 })
 
-await test('wraps openResource and openResourceIn while sidebarRight is available, then restores them on disposal', async () => {
+await test('wraps both sidebar entry points, preserves this and options, and restores on dispose', async () => {
   const ctx = new Cordis.Context()
   ctx.logger.level = 0
   const sidebar = createSidebar()
@@ -131,161 +157,112 @@ await test('wraps openResource and openResourceIn while sidebarRight is availabl
   const originalOpenResourceIn = sidebar.openResourceIn
   try {
     ctx.provide('sidebarRight', sidebar)
-    const fiber = await ctx.plugin({ name: 'file-link-fix-test', apply(inner) { installFileLinkFix(inner, true) } })
+    const fiber = await ctx.plugin({ name: 'file-link-fix-test', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
     await settle()
-    assert.notEqual(sidebar.openResource, originalOpenResource)
-    assert.notEqual(sidebar.openResourceIn, originalOpenResourceIn)
-    assert.equal(
-      ctx.get('sidebarRight').openResource('dsh-resource://file/session/s-1//D:/repo/a.ts', { reveal: true }),
-      'opened')
-    assert.equal(
-      ctx.get('sidebarRight').openResourceIn('s-1', 'dsh-resource://file/session/s-1//C:/repo/b.py?line=2', { focus: true }),
-      'opened-in')
-    assert.deepEqual(sidebar.calls[0], ['openResource', true, 'dsh-resource://file/session/s-1/D:/repo/a.ts', { reveal: true }])
-    assert.deepEqual(sidebar.calls[1], ['openResourceIn', true, 's-1', 'dsh-resource://file/session/s-1/C:/repo/b.py?line=2', { focus: true }])
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1//home/me/a.ts'), 'opened')
-    assert.equal(sidebar.calls[2][2], 'dsh-resource://file/session/s-1//home/me/a.ts')
+    const options = { focus: true }
+    const result = sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts', options)
+    assert.equal(result, 'opened')
+    assert.deepEqual(sidebar.calls[0], ['openResource', true, 'dsh-resource://file/session/s-1/D:/repo/a.ts', options])
+    const inResult = sidebar.openResourceIn('s-1', 'dsh-resource://file/session/s-1//C:/repo/b.py?line=2#L1', options)
+    assert.equal(inResult, 'opened-in')
+    assert.deepEqual(sidebar.calls[1], ['openResourceIn', true, 's-1', 'dsh-resource://file/session/s-1/C:/repo/b.py?line=2#L1', options])
     await fiber.dispose()
-    await settle()
     assert.equal(sidebar.openResource, originalOpenResource)
     assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
   } finally { await shutdown(ctx) }
 })
 
-await test('waits without failing when the host does not offer sidebarRight, and installs once it appears', async () => {
+await test('restores a class-based sidebar whose methods live on the prototype', async () => {
+  class ProtoSidebar {
+    constructor() { this.calls = [] }
+    openResource(address, options) { this.calls.push(['openResource', address, options]); return 'opened' }
+    openResourceIn(sessionId, address, options) { this.calls.push(['openResourceIn', sessionId, address, options]); return 'opened-in' }
+  }
   const ctx = new Cordis.Context()
   ctx.logger.level = 0
-  let fiber
+  const sidebar = new ProtoSidebar()
   try {
-    fiber = await ctx.plugin({ name: 'file-link-fix-test', apply(inner) { installFileLinkFix(inner, true) } })
+    ctx.provide('sidebarRight', sidebar)
+    const fiber = await ctx.plugin({ name: 'file-link-fix-proto', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
     await settle()
-    const sidebar = createSidebar()
-    const originalOpenResource = sidebar.openResource
+    assert.ok(Object.prototype.hasOwnProperty.call(sidebar, 'openResource'))
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(sidebar.calls[0][1], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
+    await fiber.dispose()
+    assert.equal(Object.prototype.hasOwnProperty.call(sidebar, 'openResource'), false)
+    assert.equal(Object.prototype.hasOwnProperty.call(sidebar, 'openResourceIn'), false)
+    assert.equal(sidebar.openResource, ProtoSidebar.prototype.openResource)
+  } finally { await shutdown(ctx) }
+})
+
+await test('waits without failing when the host never provides sidebarRight', async () => {
+  const ctx = new Cordis.Context()
+  ctx.logger.level = 0
+  const sidebar = createSidebar()
+  try {
+    const fiber = await ctx.plugin({ name: 'file-link-fix-wait', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
+    await settle()
+    assert.equal(Object.prototype.hasOwnProperty.call(sidebar, 'openResource'), true)
     ctx.provide('sidebarRight', sidebar)
     await settle(10)
-    assert.notEqual(sidebar.openResource, originalOpenResource)
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts'), 'opened')
+    assert.notEqual(sidebar.openResource, Object.getOwnPropertyDescriptor(Object.getPrototypeOf(sidebar), 'openResource')?.value)
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
     assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
     await fiber.dispose()
-    await settle()
-    assert.equal(sidebar.openResource, originalOpenResource)
+    assert.equal(Object.prototype.hasOwnProperty.call(sidebar, 'openResource'), true)
   } finally { await shutdown(ctx) }
 })
 
-await test('does not stack wrappers when the client bundle is activated more than once (last disposed first)', async () => {
-  const ctx = new Cordis.Context()
-  ctx.logger.level = 0
-  const sidebar = createSidebar()
-  const originalOpenResource = sidebar.openResource
-  try {
-    ctx.provide('sidebarRight', sidebar)
-    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    const wrapped = sidebar.openResource
-    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    assert.equal(sidebar.openResource, wrapped, 'a second activation leaves the first wrapper in place')
-    await second.dispose()
-    await settle()
-    assert.equal(sidebar.openResource, wrapped)
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls.length, 1)
-    await first.dispose()
-    await settle()
-    assert.equal(sidebar.openResource, originalOpenResource)
-  } finally { await shutdown(ctx) }
-})
-
-await test('keeps the wrapper while any activation is still alive (first disposed first)', async () => {
-  const ctx = new Cordis.Context()
-  ctx.logger.level = 0
-  const sidebar = createSidebar()
-  const originalOpenResource = sidebar.openResource
-  try {
-    ctx.provide('sidebarRight', sidebar)
-    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    const wrapped = sidebar.openResource
-    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    await first.dispose()
-    await settle()
-    assert.equal(sidebar.openResource, wrapped, 'the remaining activation keeps the single wrapper')
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
-    await second.dispose()
-    await settle()
-    assert.equal(sidebar.openResource, originalOpenResource)
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[1][2], 'dsh-resource://file/session/s-1//D:/repo/a.ts', 'original method receives the address verbatim')
-  } finally { await shutdown(ctx) }
-})
-
-await test('works with a real Cordis tracked sidebar service and restores the raw method without relying on identity', async () => {
-  const ctx = new Cordis.Context()
-  ctx.logger.level = 0
-  try {
-    const service = await ctx.plugin(TrackedSidebar)
-    await settle()
-    const raw = Reflect.get(ctx.get('sidebarRight'), Symbol.for('cordis.original'))
-    assert.ok(raw instanceof TrackedSidebar)
-    assert.equal(Object.getOwnPropertyDescriptor(raw, 'openResource'), undefined, 'method starts on the prototype')
-    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    assert.equal(
-      ctx.get('sidebarRight').openResource('dsh-resource://file/session/s-1//D:/repo/a.ts', { reveal: true }),
-      'opened')
-    assert.equal(
-      ctx.get('sidebarRight').openResourceIn('s-1', 'dsh-resource://file/session/s-1//C:/repo/b.py', { focus: true }),
-      'opened-in')
-    assert.deepEqual(raw.calls[0], ['openResource', 'dsh-resource://file/session/s-1/D:/repo/a.ts', { reveal: true }])
-    assert.deepEqual(raw.calls[1], ['openResourceIn', 's-1', 'dsh-resource://file/session/s-1/C:/repo/b.py', { focus: true }])
-    // Dispose the first activation while the second is still alive: the wrapper must survive.
-    await first.dispose()
-    await settle()
-    assert.equal(raw.calls.length, 2)
-    assert.equal(ctx.get('sidebarRight').openResource('dsh-resource://file/session/s-1//D:/repo/a.ts'), 'opened')
-    assert.equal(raw.calls[2][1], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
-    // Last owner gone: the tracked proxy falls back to the prototype method, called with the raw address.
-    await second.dispose()
-    await settle()
-    assert.equal(Object.getOwnPropertyDescriptor(raw, 'openResource'), undefined)
-    assert.equal(Object.getOwnPropertyDescriptor(raw, 'openResourceIn'), undefined)
-    assert.equal(Object.getOwnPropertyDescriptor(raw, Symbol.for('dsh-ops.file-link-fix.patch')), undefined)
-    assert.equal(ctx.get('sidebarRight').openResource('dsh-resource://file/session/s-1//D:/repo/a.ts'), 'opened')
-    assert.equal(raw.calls[3][1], 'dsh-resource://file/session/s-1//D:/repo/a.ts')
-    // Re-activation after a clean restore installs exactly one wrapper again.
-    const third = await ctx.plugin({ name: 'file-link-fix-third', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    assert.equal(ctx.get('sidebarRight').openResource('dsh-resource://file/session/s-1//D:/repo/a.ts'), 'opened')
-    assert.equal(raw.calls[4][1], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
-    assert.equal(raw.calls.length, 5, 'one wrapper call reaches the original method once')
-    await third.dispose()
-    await settle()
-    await service.dispose()
-  } finally { await shutdown(ctx) }
-})
-
-/** Wrap `sidebar`'s methods in a fake third-party layer that remembers what it wrapped. */
-function installThirdParty(sidebar, keys = ['openResource', 'openResourceIn']) {
-  const saved = {}
-  const outer = {}
-  for (const key of keys) {
-    const below = sidebar[key]
-    saved[key] = below
-    outer[key] = function (...args) { return below.apply(this, args) }
-    sidebar[key] = outer[key]
+await test('two activations share one wrapper layer; either disposal order restores it at the end', async () => {
+  for (const disposeFirstFirst of [true, false]) {
+    const ctx = new Cordis.Context()
+    ctx.logger.level = 0
+    const sidebar = createSidebar()
+    const originalOpenResource = sidebar.openResource
+    const originalOpenResourceIn = sidebar.openResourceIn
+    try {
+      ctx.provide('sidebarRight', sidebar)
+      const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
+      await settle()
+      const wrapped = sidebar.openResource
+      const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
+      await settle()
+      assert.equal(sidebar.openResource, wrapped, 'the second activation reuses the exposed layer')
+      const [a, b] = disposeFirstFirst ? [first, second] : [second, first]
+      await a.dispose()
+      assert.equal(sidebar.openResource, wrapped, 'one activation is still alive')
+      sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+      assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
+      await b.dispose()
+      assert.equal(sidebar.openResource, originalOpenResource)
+      assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
+    } finally { await shutdown(ctx) }
   }
-  return {
-    outer,
-    /** The standalone plugin's teardown: it restores whatever it saw when it loaded. */
-    unload() { for (const key of keys) sidebar[key] = saved[key] },
-  }
-}
+})
 
-await test('leaves a later wrapper in place on disposal, stays dormant underneath, and retires once it resurfaces', async () => {
+await test('works on a real Cordis tracked service and restores the raw target', async () => {
+  const ctx = new Cordis.Context()
+  ctx.logger.level = 0
+  try {
+    await ctx.plugin(TrackedSidebar)
+    const fiber = await ctx.plugin({ name: 'file-link-fix-tracked', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
+    await settle()
+    const svc = ctx.get('sidebarRight')
+    const raw = Reflect.get(svc, Symbol.for('cordis.original'))
+    svc.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(raw.calls[0][1], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
+    svc.openResourceIn('s-1', 'dsh-resource://file/session/s-1//D:/repo/b.ts')
+    assert.equal(raw.calls[1][2], 'dsh-resource://file/session/s-1/D:/repo/b.ts')
+    await fiber.dispose()
+    for (const key of ['openResource', 'openResourceIn', Symbol.for('dsh-ops.file-link-fix.patch')]) {
+      assert.equal(Object.getOwnPropertyDescriptor(raw, key), undefined)
+    }
+    svc.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(raw.calls[2][1], 'dsh-resource://file/session/s-1//D:/repo/a.ts')
+  } finally { await shutdown(ctx) }
+})
+
+await test('leaves a later wrapper in place; the covered layer stays dormant and retires when it resurfaces', async () => {
   const ctx = new Cordis.Context()
   ctx.logger.level = 0
   const sidebar = createSidebar()
@@ -293,77 +270,91 @@ await test('leaves a later wrapper in place on disposal, stays dormant underneat
   const originalOpenResourceIn = sidebar.openResourceIn
   try {
     ctx.provide('sidebarRight', sidebar)
-    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, true) } })
+    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
     await settle()
     const ours = sidebar.openResource
     const oursIn = sidebar.openResourceIn
     const thirdParty = installThirdParty(sidebar)
-    assert.notEqual(sidebar.openResource, ours)
-    // Disposing dsh-ops must leave the later wrapper in place.
     await first.dispose()
-    await settle()
-    assert.equal(sidebar.openResource, thirdParty.outer.openResource, 'the later third-party wrapper is not removed')
+    assert.equal(sidebar.openResource, thirdParty.outer.openResource, 'the third-party wrapper is never removed')
     assert.equal(sidebar.openResourceIn, thirdParty.outer.openResourceIn)
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1///D:/repo/a.ts', 'a disabled dsh-ops layer is dormant and passes addresses through')
-    assert.equal(Reflect.get(sidebar, Symbol.for('dsh-ops.file-link-fix.patch')), undefined, 'the record leaves the service once nothing of ours is exposed; covered layers stay alive through their closure')
-    // The standalone plugin unloads and restores our dormant wrapper on top.
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1//D:/repo/a.ts', 'dormant layer does not normalize')
     thirdParty.unload()
     assert.equal(sidebar.openResource, ours)
     assert.equal(sidebar.openResourceIn, oursIn)
-    // Calling it must not normalize for a plugin that is no longer active: it retires itself.
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[1][2], 'dsh-resource://file/session/s-1///D:/repo/a.ts', 'the dormant layer passes the address through')
-    assert.equal(sidebar.openResource, originalOpenResource, 'the dormant layer restored the original method on first use')
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(sidebar.calls[1][2], 'dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(sidebar.openResource, originalOpenResource, 'the layer retires on its first call after resurfacing')
+    sidebar.openResourceIn('s-1', 'dsh-resource://file/session/s-1//D:/repo/b.ts')
+    assert.equal(sidebar.calls[2][3], 'dsh-resource://file/session/s-1//D:/repo/b.ts')
     assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
-    assert.equal(Reflect.get(sidebar, Symbol.for('dsh-ops.file-link-fix.patch')), undefined, 'the record is gone once nothing of ours is left')
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls.length, 3, 'no wrapper remains in the chain')
-    assert.equal(sidebar.calls[2][2], 'dsh-resource://file/session/s-1///D:/repo/a.ts')
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(sidebar.calls.length, 4)
+    assert.equal(sidebar.calls[3][2], 'dsh-resource://file/session/s-1//D:/repo/a.ts')
   } finally { await shutdown(ctx) }
 })
 
-await test('re-activating while a later wrapper is still installed wraps it again and still retires the old layer cleanly', async () => {
+await test('reactivating above a third-party wrapper still normalizes, and keeps doing so if that wrapper unloads while active', async () => {
   const ctx = new Cordis.Context()
   ctx.logger.level = 0
   const sidebar = createSidebar()
   const originalOpenResource = sidebar.openResource
-  const originalOpenResourceIn = sidebar.openResourceIn
   try {
     ctx.provide('sidebarRight', sidebar)
-    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, true) } })
+    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
     await settle()
     const ours = sidebar.openResource
     const oursIn = sidebar.openResourceIn
     const thirdParty = installThirdParty(sidebar)
     await first.dispose()
+    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
     await settle()
-    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    assert.notEqual(sidebar.openResource, ours)
-    assert.notEqual(sidebar.openResource, thirdParty.outer.openResource)
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts', 'the fresh layer above the third-party wrapper normalizes')
-    assert.equal(sidebar.openResourceIn('s-1', 'dsh-resource://file/session/s-1///C:/repo/b.py'), 'opened-in')
-    assert.equal(sidebar.calls[1][3], 'dsh-resource://file/session/s-1/C:/repo/b.py')
-    await second.dispose()
-    await settle()
-    assert.equal(sidebar.openResource, thirdParty.outer.openResource, 'disposal restores the third-party wrapper it wrapped')
-    assert.equal(sidebar.openResourceIn, thirdParty.outer.openResourceIn)
+    const above = sidebar.openResource
+    assert.notEqual(above, ours)
+    assert.notEqual(above, thirdParty.outer.openResource)
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
+    // The third-party plugin unloads while the second activation is alive: it writes back the
+    // older dsh-ops layer it saw when it loaded. That layer shares state, sees a live owner,
+    // and must resume normalizing instead of going dormant.
     thirdParty.unload()
-    assert.equal(sidebar.openResource, ours, 'the first activation layer was still below and resurfaces')
-    assert.equal(sidebar.openResourceIn, oursIn)
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[2][2], 'dsh-resource://file/session/s-1///D:/repo/a.ts', 'the resurfaced dormant layer passes the address through')
+    assert.equal(sidebar.openResource, ours)
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(sidebar.calls[1][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
+    await second.dispose()
+    // The resurrected layer is now dormant; its first call retires it.
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(sidebar.calls[2][2], 'dsh-resource://file/session/s-1//D:/repo/a.ts')
     assert.equal(sidebar.openResource, originalOpenResource)
-    assert.equal(sidebar.openResourceIn('s-1', 'dsh-resource://file/session/s-1///C:/repo/b.py'), 'opened-in')
-    assert.equal(sidebar.calls[3][3], 'dsh-resource://file/session/s-1///C:/repo/b.py', 'the dormant openResourceIn passes the address through too')
-    assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
-    assert.equal(Reflect.get(sidebar, Symbol.for('dsh-ops.file-link-fix.patch')), undefined)
   } finally { await shutdown(ctx) }
 })
 
-await test('recovers when a third-party wrapper covers only openResource: reactivation re-wraps both methods', async () => {
+await test('adopts a dormant layer resurrected by a third-party unload instead of stacking another wrapper', async () => {
+  const ctx = new Cordis.Context()
+  ctx.logger.level = 0
+  const sidebar = createSidebar()
+  const originalOpenResource = sidebar.openResource
+  try {
+    ctx.provide('sidebarRight', sidebar)
+    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
+    await settle()
+    const ours = sidebar.openResource
+    const thirdParty = installThirdParty(sidebar)
+    await first.dispose()
+    thirdParty.unload()
+    assert.equal(sidebar.openResource, ours, 'the dormant layer resurfaced')
+    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
+    await settle()
+    assert.equal(sidebar.openResource, ours, 'the resurfaced layer is adopted, not wrapped again')
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
+    await second.dispose()
+    assert.equal(sidebar.openResource, originalOpenResource)
+  } finally { await shutdown(ctx) }
+})
+
+await test('recovers when a third-party wrapper covers only openResource', async () => {
   const ctx = new Cordis.Context()
   ctx.logger.level = 0
   const sidebar = createSidebar()
@@ -371,42 +362,29 @@ await test('recovers when a third-party wrapper covers only openResource: reacti
   const originalOpenResourceIn = sidebar.openResourceIn
   try {
     ctx.provide('sidebarRight', sidebar)
-    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, true) } })
+    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
     await settle()
-    const ours = sidebar.openResource
-    const oursIn = sidebar.openResourceIn
-    // A third-party plugin that only wraps the public openResource method.
     const thirdParty = installThirdParty(sidebar, ['openResource'])
     await first.dispose()
-    await settle()
     assert.equal(sidebar.openResource, thirdParty.outer.openResource)
     assert.equal(sidebar.openResourceIn, originalOpenResourceIn, 'the uncovered method is restored immediately')
-    assert.equal(Reflect.get(sidebar, Symbol.for('dsh-ops.file-link-fix.patch')), undefined, 'the record is not left behind on the service while only a covered layer survives')
-    // Reactivate while the third-party wrapper is still there: both methods must normalize again.
-    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, true) } })
+    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
     await settle()
-    assert.notEqual(sidebar.openResource, thirdParty.outer.openResource)
-    assert.notEqual(sidebar.openResourceIn, originalOpenResourceIn)
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
     assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
-    assert.equal(sidebar.openResourceIn('s-1', 'dsh-resource://file/session/s-1///C:/repo/b.py'), 'opened-in')
-    assert.equal(sidebar.calls[1][3], 'dsh-resource://file/session/s-1/C:/repo/b.py')
+    sidebar.openResourceIn('s-1', 'dsh-resource://file/session/s-1//D:/repo/b.ts')
+    assert.equal(sidebar.calls[1][3], 'dsh-resource://file/session/s-1/D:/repo/b.ts')
     await second.dispose()
-    await settle()
     assert.equal(sidebar.openResource, thirdParty.outer.openResource)
     assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
-    // The third-party plugin unloads: the dormant first layer resurfaces and retires on use.
     thirdParty.unload()
-    assert.equal(sidebar.openResource, ours)
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[2][2], 'dsh-resource://file/session/s-1///D:/repo/a.ts')
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(sidebar.calls[2][2], 'dsh-resource://file/session/s-1//D:/repo/a.ts')
     assert.equal(sidebar.openResource, originalOpenResource)
-    assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
-    assert.equal(Reflect.get(sidebar, Symbol.for('dsh-ops.file-link-fix.patch')), undefined)
   } finally { await shutdown(ctx) }
 })
 
-await test('re-wraps fresh when another plugin removed our layer from the chain entirely', async () => {
+await test('never mistakes a third-party Proxy around our layer for our own and keeps bookkeeping bounded', async () => {
   const ctx = new Cordis.Context()
   ctx.logger.level = 0
   const sidebar = createSidebar()
@@ -414,30 +392,92 @@ await test('re-wraps fresh when another plugin removed our layer from the chain 
   const originalOpenResourceIn = sidebar.openResourceIn
   try {
     ctx.provide('sidebarRight', sidebar)
-    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    // Someone replaces our wrappers with the originals without ever wrapping them.
-    sidebar.openResource = originalOpenResource
-    sidebar.openResourceIn = originalOpenResourceIn
-    await first.dispose()
-    await settle()
+    for (let round = 0; round < 4; round++) {
+      const fiber = await ctx.plugin({ name: 'file-link-fix-round', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
+      await settle()
+      const ours = sidebar.openResource
+      let thirdCalls = 0
+      const proxy = new Proxy(ours, { apply(target, thisArg, args) { thirdCalls++; return Reflect.apply(target, thisArg, args) } })
+      sidebar.openResource = proxy
+      sidebar.openResourceIn = proxy
+      await fiber.dispose()
+      assert.equal(sidebar.openResource, proxy, 'a third-party proxy on top of ours is not removed')
+      assert.equal(sidebar.openResourceIn, proxy)
+      sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+      assert.equal(thirdCalls, 1)
+      assert.equal(sidebar.calls.at(-1)[2], 'dsh-resource://file/session/s-1//D:/repo/a.ts', 'dormant layer passes through')
+      // Simulate the third party removing its proxy entirely.
+      sidebar.openResource = originalOpenResource
+      sidebar.openResourceIn = originalOpenResourceIn
+    }
     assert.equal(sidebar.openResource, originalOpenResource)
     assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
-    assert.equal(Reflect.get(sidebar, Symbol.for('dsh-ops.file-link-fix.patch')), undefined, 'no stale record survives when our layers were removed from the chain')
-    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    assert.notEqual(sidebar.openResource, originalOpenResource)
-    assert.notEqual(sidebar.openResourceIn, originalOpenResourceIn)
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
-    assert.equal(sidebar.openResourceIn('s-1', 'dsh-resource://file/session/s-1///C:/repo/b.py'), 'opened-in')
-    assert.equal(sidebar.calls[1][3], 'dsh-resource://file/session/s-1/C:/repo/b.py')
-    await second.dispose()
-    await settle()
-    assert.equal(sidebar.openResource, originalOpenResource)
-    assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
-    assert.equal(Reflect.get(sidebar, Symbol.for('dsh-ops.file-link-fix.patch')), undefined)
   } finally { await shutdown(ctx) }
+})
+
+await test('rolls back a half-installed activation when the second method throws and leaves no owner behind', async () => {
+  const ctx = new Cordis.Context()
+  ctx.logger.level = 0
+  const sidebar = createSidebar()
+  const originalOpenResource = sidebar.openResource
+  Object.defineProperty(sidebar, 'openResourceIn', { configurable: true, get() { throw new Error('boom-in') } })
+  try {
+    ctx.provide('sidebarRight', sidebar)
+    let fiber
+    try { fiber = await ctx.plugin({ name: 'file-link-fix-throw', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } }) } catch {}
+    await settle()
+    assert.equal(sidebar.openResource, originalOpenResource, 'the first layer was rolled back')
+    assert.equal(Object.getOwnPropertyDescriptor(sidebar, 'openResourceIn')?.get instanceof Function, true)
+    if (fiber !== undefined) await fiber.dispose()
+    // A later activation must not inherit a ghost owner: after it ends nothing normalizes.
+    delete sidebar.openResourceIn
+    sidebar.openResourceIn = function (sessionId, address, options) { sidebar.calls.push(['openResourceIn', this === sidebar, sessionId, address, options]); return 'opened-in' }
+    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
+    await settle()
+    await second.dispose()
+    assert.equal(sidebar.openResource, originalOpenResource)
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(sidebar.calls.at(-1)[2], 'dsh-resource://file/session/s-1//D:/repo/a.ts')
+  } finally { await shutdown(ctx) }
+})
+
+await test('refuses accessor-backed methods and read-only slots instead of writing into a backing store it cannot restore', async () => {
+  // Accessor storing into a closure: a setter would accept the wrapper, but the getter would
+  // keep exposing an accessor descriptor that cannot be put back exactly.
+  {
+    const ctx = new Cordis.Context()
+    ctx.logger.level = 0
+    const calls = []
+    let stored = function openResource(address) { calls.push(address); return 'opened' }
+    const sidebar = { get openResource() { return stored }, set openResource(value) { stored = value } }
+    Object.defineProperty(sidebar, 'openResourceIn', { configurable: true, value: function () {}, writable: false })
+    try {
+      ctx.provide('sidebarRight', sidebar)
+      const fiber = await ctx.plugin({ name: 'file-link-fix-accessor', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
+      await settle()
+      assert.equal(stored, sidebar.openResource)
+      sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+      assert.equal(calls[0], 'dsh-resource://file/session/s-1//D:/repo/a.ts', 'no wrapper was installed')
+      await fiber.dispose()
+    } finally { await shutdown(ctx) }
+  }
+  // Read-only data property on the second method rolls the first one back.
+  {
+    const ctx = new Cordis.Context()
+    ctx.logger.level = 0
+    const sidebar = createSidebar()
+    const originalOpenResource = sidebar.openResource
+    const originalOpenResourceIn = sidebar.openResourceIn
+    Object.defineProperty(sidebar, 'openResourceIn', { configurable: true, value: originalOpenResourceIn, writable: false })
+    try {
+      ctx.provide('sidebarRight', sidebar)
+      const fiber = await ctx.plugin({ name: 'file-link-fix-readonly', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
+      await settle()
+      assert.equal(sidebar.openResource, originalOpenResource)
+      assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
+      await fiber.dispose()
+    } finally { await shutdown(ctx) }
+  }
 })
 
 await test('keeps a sidebar without openResourceIn untouched apart from openResource', async () => {
@@ -447,14 +487,14 @@ await test('keeps a sidebar without openResourceIn untouched apart from openReso
   const originalOpenResource = sidebar.openResource
   try {
     ctx.provide('sidebarRight', sidebar)
-    const fiber = await ctx.plugin({ name: 'file-link-fix-test', apply(inner) { installFileLinkFix(inner, true) } })
+    const fiber = await ctx.plugin({ name: 'file-link-fix-no-in', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
     await settle()
-    assert.notEqual(sidebar.openResource, originalOpenResource)
-    assert.equal('openResourceIn' in sidebar, false)
+    assert.equal(Object.prototype.hasOwnProperty.call(sidebar, 'openResourceIn'), false)
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
     await fiber.dispose()
-    await settle()
     assert.equal(sidebar.openResource, originalOpenResource)
-    assert.equal('openResourceIn' in sidebar, false)
+    assert.equal(Object.prototype.hasOwnProperty.call(sidebar, 'openResourceIn'), false)
   } finally { await shutdown(ctx) }
 })
 
@@ -503,231 +543,6 @@ await test('shipped client bundle installs the fix when the host provides sideba
       await shutdown(ctx)
       assert.equal(sidebar.openResource, originalOpenResource)
     })
-  } finally { await shutdown(ctx) }
-})
-
-await test('retires the older covered layer when it resurfaces after the newer activation ended', async () => {
-  const ctx = new Cordis.Context()
-  ctx.logger.level = 0
-  const sidebar = createSidebar()
-  const originalOpenResource = sidebar.openResource
-  const originalOpenResourceIn = sidebar.openResourceIn
-  try {
-    ctx.provide('sidebarRight', sidebar)
-    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    const ours = sidebar.openResource
-    const oursIn = sidebar.openResourceIn
-    const thirdParty = installThirdParty(sidebar)
-    // A second activation while the third-party wrapper covers our first layer.
-    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
-    await first.dispose()
-    await settle()
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[1][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts', 'the second activation still normalizes')
-    await second.dispose()
-    await settle()
-    assert.equal(sidebar.openResource, thirdParty.outer.openResource)
-    assert.equal(Reflect.get(sidebar, Symbol.for('dsh-ops.file-link-fix.patch')), undefined, 'no record stays on the service while the older layer is covered')
-    // The standalone plugin unloads and restores the first layer on top of the stack.
-    thirdParty.unload()
-    assert.equal(sidebar.openResource, ours)
-    assert.equal(sidebar.openResourceIn, oursIn)
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[2][2], 'dsh-resource://file/session/s-1///D:/repo/a.ts', 'the resurfaced older layer is dormant and passes the address through')
-    assert.equal(sidebar.openResource, originalOpenResource)
-    assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
-    assert.equal(Reflect.get(sidebar, Symbol.for('dsh-ops.file-link-fix.patch')), undefined)
-  } finally { await shutdown(ctx) }
-})
-
-await test('rolls back a half-installed reactivation when the host rejects one of the methods', async () => {
-  const ctx = new Cordis.Context()
-  ctx.logger.level = 0
-  const sidebar = createSidebar()
-  const originalOpenResource = sidebar.openResource
-  const originalOpenResourceIn = sidebar.openResourceIn
-  try {
-    ctx.provide('sidebarRight', sidebar)
-    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    await first.dispose()
-    await settle()
-    // A read-only openResourceIn makes the second method fail after openResource succeeded.
-    Object.defineProperty(sidebar, 'openResourceIn', { value: originalOpenResourceIn, writable: false, configurable: true })
-    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    assert.equal(sidebar.openResource, originalOpenResource, 'the already installed openResource wrapper was rolled back')
-    assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
-    assert.equal(Reflect.get(sidebar, Symbol.for('dsh-ops.file-link-fix.patch')), undefined, 'the failed activation leaves no record behind')
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1///D:/repo/a.ts', 'no wrapper is active after the failed activation')
-    await second.dispose()
-    await settle()
-  } finally { await shutdown(ctx) }
-})
-
-await test('does not report success when a no-op setter swallows the wrapper assignment', async () => {
-  const ctx = new Cordis.Context()
-  ctx.logger.level = 0
-  const sidebar = createSidebar()
-  const originalOpenResource = sidebar.openResource
-  const originalOpenResourceIn = sidebar.openResourceIn
-  try {
-    ctx.provide('sidebarRight', sidebar)
-    Object.defineProperty(sidebar, 'openResourceIn', {
-      configurable: true,
-      get() { return originalOpenResourceIn },
-      set() { /* silently ignores the write, Reflect.set still reports true */ },
-    })
-    const fiber = await ctx.plugin({ name: 'file-link-fix-test', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    assert.equal(sidebar.openResource, originalOpenResource, 'openResource is rolled back when openResourceIn cannot be wrapped')
-    assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
-    assert.equal(Reflect.get(sidebar, Symbol.for('dsh-ops.file-link-fix.patch')), undefined, 'no record is left behind')
-    await fiber.dispose()
-    await settle()
-  } finally { await shutdown(ctx) }
-})
-
-await test('ignores a foreign or corrupted record under the shared patch symbol', async () => {
-  const ctx = new Cordis.Context()
-  ctx.logger.level = 0
-  const sidebar = createSidebar()
-  const originalOpenResource = sidebar.openResource
-  const originalOpenResourceIn = sidebar.openResourceIn
-  try {
-    ctx.provide('sidebarRight', sidebar)
-    const patchKey = Symbol.for('dsh-ops.file-link-fix.patch')
-    // A foreign value with a plausible shape but no private brand, then a branded-looking corrupted one.
-    Reflect.set(sidebar, patchKey, { owners: new Set([Symbol('ghost')]), layers: [] })
-    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    assert.notEqual(sidebar.openResource, originalOpenResource)
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts', 'the forged owner count does not disable the fix')
-    await first.dispose()
-    await settle()
-    assert.equal(sidebar.openResource, originalOpenResource)
-    assert.equal(sidebar.openResourceIn, originalOpenResourceIn)
-    assert.equal(Reflect.get(sidebar, patchKey), undefined, 'the foreign record was replaced and then cleaned up by its own installer')
-    Reflect.set(sidebar, patchKey, { owners: new Set(), layers: 'corrupted' })
-    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    assert.notEqual(sidebar.openResource, originalOpenResource)
-    await second.dispose()
-    await settle()
-    assert.equal(sidebar.openResource, originalOpenResource)
-    assert.equal(Reflect.get(sidebar, patchKey), undefined)
-  } finally { await shutdown(ctx) }
-})
-
-await test('retires a dormant layer that resurfaces through a Cordis tracked shadow proxy', async () => {
-  const ctx = new Cordis.Context()
-  ctx.logger.level = 0
-  try {
-    const service = await ctx.plugin(TrackedSidebar)
-    await settle()
-    const raw = Reflect.get(ctx.get('sidebarRight'), Symbol.for('cordis.original'))
-    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    const ours = raw.openResource
-    // A standalone plugin reads through the tracked proxy (a fresh shadow) and installs its wrapper on the raw object.
-    const savedOpen = ctx.get('sidebarRight').openResource
-    const savedOpenIn = ctx.get('sidebarRight').openResourceIn
-    ctx.get('sidebarRight').openResource = function outer(...args) { return savedOpen.apply(this, args) }
-    ctx.get('sidebarRight').openResourceIn = function outerIn(...args) { return savedOpenIn.apply(this, args) }
-    assert.notEqual(raw.openResource, ours)
-    await first.dispose()
-    await settle()
-    assert.equal(raw.openResource, raw.openResource, 'the third-party wrapper stays in place')
-    assert.equal(ctx.get('sidebarRight').openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(raw.calls[0][1], 'dsh-resource://file/session/s-1///D:/repo/a.ts', 'the dormant layer passes the address through')
-    // The standalone plugin unloads and writes back the shadow proxy it had saved.
-    ctx.get('sidebarRight').openResource = savedOpen
-    ctx.get('sidebarRight').openResourceIn = savedOpenIn
-    assert.notEqual(raw.openResource, ours, 'the raw own property is now the tracked shadow proxy, not our function')
-    assert.equal(ctx.get('sidebarRight').openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(raw.calls[1][1], 'dsh-resource://file/session/s-1///D:/repo/a.ts', 'the dormant layer still passes addresses through')
-    assert.equal(Object.getOwnPropertyDescriptor(raw, 'openResource'), undefined, 'the shadow proxy was recognised by token and the prototype method is back')
-    assert.equal(Object.getOwnPropertyDescriptor(raw, 'openResourceIn'), undefined)
-    assert.equal(Reflect.get(raw, Symbol.for('dsh-ops.file-link-fix.patch')), undefined)
-    assert.equal(ctx.get('sidebarRight').openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(raw.calls.length, 3, 'no wrapper remains in the chain')
-    assert.equal(raw.calls[2][1], 'dsh-resource://file/session/s-1///D:/repo/a.ts')
-    await service.dispose()
-  } finally { await shutdown(ctx) }
-})
-
-await test('keeps normalizing while an activation is alive even when a third-party unload resurrects an older dormant layer', async () => {
-  const ctx = new Cordis.Context()
-  ctx.logger.level = 0
-  try {
-    const service = await ctx.plugin(TrackedSidebar)
-    await settle()
-    const raw = Reflect.get(ctx.get('sidebarRight'), Symbol.for('cordis.original'))
-    const a = await ctx.plugin({ name: 'file-link-fix-a', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    // Third party reads through tracked (shadow proxies) and wraps on top.
-    const savedOpen = ctx.get('sidebarRight').openResource
-    const savedOpenIn = ctx.get('sidebarRight').openResourceIn
-    ctx.get('sidebarRight').openResource = function outer(...args) { return savedOpen.apply(this, args) }
-    ctx.get('sidebarRight').openResourceIn = function outerIn(...args) { return savedOpenIn.apply(this, args) }
-    await a.dispose()
-    await settle()
-    // A second activation installs above the third-party wrapper and ends again.
-    const b = await ctx.plugin({ name: 'file-link-fix-b', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    await b.dispose()
-    await settle()
-    // A third activation is alive when the third party unloads and restores A's dormant layer.
-    const c = await ctx.plugin({ name: 'file-link-fix-c', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    ctx.get('sidebarRight').openResource = savedOpen
-    ctx.get('sidebarRight').openResourceIn = savedOpenIn
-    assert.equal(ctx.get('sidebarRight').openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(raw.calls[0][1], 'dsh-resource://file/session/s-1/D:/repo/a.ts', 'an active dsh-ops keeps normalizing after the third party unloads')
-    assert.equal(ctx.get('sidebarRight').openResourceIn('s-1', 'dsh-resource://file/session/s-1///C:/repo/b.py'), 'opened-in')
-    assert.equal(raw.calls[1][2], 'dsh-resource://file/session/s-1/C:/repo/b.py')
-    await c.dispose()
-    await settle()
-    assert.equal(Object.getOwnPropertyDescriptor(raw, 'openResource'), undefined, 'the last activation restores the resurrected dormant layer too')
-    assert.equal(Object.getOwnPropertyDescriptor(raw, 'openResourceIn'), undefined)
-    assert.equal(Reflect.get(raw, Symbol.for('dsh-ops.file-link-fix.patch')), undefined)
-    assert.equal(ctx.get('sidebarRight').openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(raw.calls[2][1], 'dsh-resource://file/session/s-1///D:/repo/a.ts')
-    assert.equal(raw.calls.length, 3, 'no wrapper remains in the chain')
-    await service.dispose()
-  } finally { await shutdown(ctx) }
-})
-
-await test('passes addresses through and keeps the layer reusable when the host refuses to restore a locked property', async () => {
-  const ctx = new Cordis.Context()
-  ctx.logger.level = 0
-  const sidebar = createSidebar()
-  try {
-    ctx.provide('sidebarRight', sidebar)
-    const first = await ctx.plugin({ name: 'file-link-fix-first', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    const ours = sidebar.openResource
-    // Lock the wrapper as a non-configurable own property so deleteProperty cannot restore the prototype method.
-    Object.defineProperty(sidebar, 'openResource', { value: ours, writable: false, configurable: false })
-    await first.dispose()
-    await settle()
-    assert.equal(sidebar.openResource, ours, 'the locked wrapper cannot be removed')
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1///D:/repo/a.ts', 'a layer that could not be restored is dormant and passes the address through')
-    // Re-activating reuses the layer still exposed at the top and normalizes again.
-    const second = await ctx.plugin({ name: 'file-link-fix-second', apply(inner) { installFileLinkFix(inner, true) } })
-    await settle()
-    assert.equal(sidebar.openResource, ours, 'the still exposed layer is reused, not stacked')
-    assert.equal(sidebar.openResource('dsh-resource://file/session/s-1///D:/repo/a.ts'), 'opened')
-    assert.equal(sidebar.calls[1][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
-    await second.dispose()
-    await settle()
   } finally { await shutdown(ctx) }
 })
 

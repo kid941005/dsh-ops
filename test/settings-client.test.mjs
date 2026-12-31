@@ -103,6 +103,8 @@ await test('shipped browser entry stays lazy and binds the one row page plus one
     } })
     const fiber = await ctx.plugin(plugin)
     const plan = await ctx.get('remote').opsSettings.plan('install-bash')
+    // The Host answers with its own platform so the client can gate Windows-only file-link fixes.
+    assert.deepEqual(await ctx.get('remote').opsSettings.hostPlatform(), { ok: true, value: 'win32' })
     assert.equal(plan.ok, true); assert.equal(calls, 0)
     const controller = new AbortController()
     const execution = ctx.get('remote').opsSettings.execute(plan.value.id, controller.signal)
