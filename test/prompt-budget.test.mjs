@@ -73,6 +73,7 @@ await test('each default preset stays within its resident per-request byte budge
       const shell = { bashPath: process.execPath }
       await ctx.plugin(ops, { minimal: shell, standard: shell, cordis: shell, ptc: shell })
       for (const { agent } of agents) await ctx.serial('agent/created', { agent, source: 'startup' })
+      const overBudget = []
       for (const { preset, agent, before } of agents) {
         const after = await capture(agent)
         const admitted = await prepareStep(ctx, agent)
@@ -94,8 +95,9 @@ await test('each default preset stays within its resident per-request byte budge
         // Same bound as the absolute budget, expressed against this host's own
         // pre-mount baseline so a larger host bundle cannot buy OPS extra bytes.
         const delta = after.totalBytes - before.totalBytes
-        assert.ok(delta <= allowances[preset], `${preset}: OPS delta ${delta} > ${allowances[preset]} bytes (total ${after.totalBytes} on a ${before.totalBytes}-byte host baseline)`)
+        if (delta > allowances[preset]) overBudget.push(`${preset}: OPS delta ${delta} > ${allowances[preset]} bytes (total ${after.totalBytes} on a ${before.totalBytes}-byte host baseline)`)
       }
+      assert.equal(overBudget.length, 0, overBudget.join('; '))
     } finally {
       for (const scope of scopes.reverse()) await scope.dispose()
       await shutdown(ctx)

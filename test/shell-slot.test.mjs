@@ -165,13 +165,14 @@ for (const preset of ['standard', 'cordis']) {
 }
 
 for (const [label, config, hidden] of [
-  ['default intent', { global: { hidePwsh: true } }, true],
+  ['default link keeps pwsh visible', { global: { hidePwsh: true } }, false],
   ['explicit opt-out', { minimal: { hidePwsh: false } }, false],
-  ['explicit intent', { global: { hidePwsh: true }, minimal: { hidePwsh: true } }, true],
-  ['legacy explicit intent without global', { minimal: { hidePwsh: true } }, true],
+  ['explicit intent under default link', { global: { hidePwsh: true }, minimal: { hidePwsh: true } }, false],
+  ['legacy explicit intent under default link', { minimal: { hidePwsh: true } }, false],
   ['global veto', { global: { hidePwsh: false }, minimal: { hidePwsh: true } }, false],
-  ['link on without companion', { minimal: { hidePwsh: true }, other: { pwsh7Link: true } }, false],
-  ['link off without companion', { minimal: { hidePwsh: true }, other: { pwsh7Link: false } }, true],
+  ['explicit link on', { minimal: { hidePwsh: true }, other: { pwsh7Link: true } }, false],
+  ['link off', { minimal: { hidePwsh: true }, other: { pwsh7Link: false } }, true],
+  ['link off with global intent', { global: { hidePwsh: true }, minimal: { hidePwsh: true }, other: { pwsh7Link: false } }, true],
   ['missing Bash', { minimal: { hidePwsh: true, bashPath: path.resolve('absent-shell-slot.exe') } }, false],
 ]) await test(`${label}: hide PowerShell only with enabled, ready, unlinked intent`, () => withTempDir('shell-slot-hide', async cwd => {
   const { ctx, mint, names, assemble } = await boot(cwd)

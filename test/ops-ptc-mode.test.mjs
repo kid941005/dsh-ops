@@ -71,7 +71,9 @@ for (const full of [false, true]) await test(`OPS first round full=${full}`, () 
       console.log(`OPS SDK full=${full}: ${Buffer.byteLength(sdk)} bytes`)
       // DSH 0.4 rc.1 renders one heading and signature per tool, adding ~1.2 KB of
       // prose after OPS compaction; the full tier still stays under its old 50 KB budget.
-      assert.ok(Buffer.byteLength(sdk) < (full ? 50000 : 30000), `SDK grew to ${Buffer.byteLength(sdk)} bytes`)
+      // The built-in PowerShell 7 runtime adds its two host tools on Windows (measured
+      // 31665 bytes on win32), so the non-full ceiling carries that known allowance.
+      assert.ok(Buffer.byteLength(sdk) < (full ? 50000 : 33000), `SDK grew to ${Buffer.byteLength(sdk)} bytes`)
     } finally { step.dispose() }
   } finally { await host.close() }
 }))

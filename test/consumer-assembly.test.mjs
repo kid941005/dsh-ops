@@ -58,7 +58,9 @@ await test('single-row custom consumers publish exact residents without discover
     const own = await mint('acme'), other = await mint('unselected')
     await waitFor(() => names(own).includes('ops_stat'))
     assert.deepEqual(names(own).filter(name => name.startsWith('ops_')).sort(), ['ops_stat', 'ops_status'])
-    assert.deepEqual(names(other), [])
+    // The built-in PowerShell 7 runtime publishes its two host tools on Windows beside every preset.
+    const hostTools = process.platform === 'win32' ? ['pwsh7_install', 'pwsh7_status'] : []
+    assert.deepEqual(names(other), hostTools)
   } finally { await shutdown(ctx) }
 }))
 for (const integrationFirst of [true, false]) await test(`explicit built-in identity overrides bundle discovery in either mount order (${integrationFirst})`, () => withTempDir('consumer-override', async cwd => {

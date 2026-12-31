@@ -54,6 +54,8 @@ requireWorker('ptc-two-tier-matrix')
 const OFFICIAL_TRIO = ['glob', 'grep', 'read']
 /** run_code is the executor's own tool: it is not part of the registry views this matrix compares. */
 const HOST_STEP_TOOLS = []
+/** The built-in PowerShell 7 runtime publishes its two host tools on Windows beside every preset. */
+const PWSH7_HOST_TOOLS = process.platform === 'win32' ? ['pwsh7_install', 'pwsh7_status'] : []
 /** The trio stays admitted only when the row switches hiding off (#961 in baseline). */
 const HOST_STEP_TOOLS_VISIBLE = [...OFFICIAL_TRIO]
 const I = 'ops_inspect_local_file'
@@ -203,7 +205,7 @@ async function collectViews(ctx, agent, row, phase, evidence) {
   expectCell(row.id + ':' + phase, 'declared(ops)', [...spec.ops, ...OPS_ADMITTED_EXTRA], declaredOps(assembly))
   expectCell(row.id + ':' + phase, 'declared(official)', spec.official, declaredOfficial(assembly))
   expectCell(row.id + ':' + phase, 'admitted(ops)', [...spec.ops, ...OPS_ADMITTED_EXTRA, ...(spec.admittedExtra ?? [])], admittedOps(names))
-  expectCell(row.id + ':' + phase, 'admitted(host)', spec.host, admittedHost(names))
+  expectCell(row.id + ':' + phase, 'admitted(host)', [...spec.host, ...PWSH7_HOST_TOOLS], admittedHost(names))
   // The diagnostic view is registration state: a load changes selection, not registration.
   if (spec.diagnostic) expectCell(row.id + ':' + phase, 'diagnostic(ops)', spec.diagnostic, await diagnosticOps(ctx, agent))
   assert.equal(assembly.sections.some(section => section.text.includes('For on-demand APIs, use tools.ops_load_sdk')),
