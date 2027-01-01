@@ -484,6 +484,50 @@ await test('refuses accessor-backed methods and read-only slots instead of writi
   }
 })
 
+await test('rolls back when the host silently swallows the wrapper assignment', async () => {
+  // A Proxy whose set trap reports success without writing: Reflect.set returns
+  // true, but the exposed method never becomes our wrapper. The install must
+  // notice and roll back, including its owner token: a later activation on the
+  // same service must still be able to dispose cleanly.
+  const ctx = new Cordis.Context()
+  ctx.logger.level = 0
+  const target = createSidebar()
+  const originalOpenResource = target.openResource
+  const originalOpenResourceIn = target.openResourceIn
+  let swallow = true
+  const sidebar = new Proxy(target, {
+    set(object, key, value) {
+      if (swallow) return true
+      object[key] = value
+      return true
+    },
+  })
+  try {
+    ctx.provide('sidebarRight', sidebar)
+    const first = await ctx.plugin({ name: 'file-link-fix-swallow', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
+    await settle()
+    assert.equal(target.openResource, originalOpenResource, 'the swallowed write installed no wrapper')
+    assert.equal(target.openResourceIn, originalOpenResourceIn)
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(target.calls[0][2], 'dsh-resource://file/session/s-1//D:/repo/a.ts', 'no normalization is active')
+    await first.dispose()
+    // Let writes through and activate again on the very same service. If the
+    // swallowed attempt had left a ghost owner behind, owners.size would stay
+    // above zero after this activation ends and the wrapper would survive.
+    swallow = false
+    const second = await ctx.plugin({ name: 'file-link-fix-after-swallow', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
+    await settle()
+    assert.notEqual(target.openResource, originalOpenResource, 'the second activation installed a wrapper')
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(target.calls[1][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts', 'the second activation normalizes')
+    await second.dispose()
+    assert.equal(target.openResource, originalOpenResource, 'no ghost owner keeps the wrapper alive')
+    assert.equal(target.openResourceIn, originalOpenResourceIn)
+    sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
+    assert.equal(target.calls[2][2], 'dsh-resource://file/session/s-1//D:/repo/a.ts')
+  } finally { await shutdown(ctx) }
+})
+
 await test('keeps a sidebar without openResourceIn untouched apart from openResource', async () => {
   const ctx = new Cordis.Context()
   ctx.logger.level = 0
