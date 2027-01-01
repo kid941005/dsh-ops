@@ -107,6 +107,12 @@ from file-link-fix in xiaoneil/dsh-plugins (MIT), Copyright (c) 2026 xiaoneil.
 Upstream: https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix
 License: licenses/xiaoneil-dsh-file-link-fix/LICENSE
 
+The built-in Windows PowerShell 7 runtime (the pwsh7_status and pwsh7_install tools,
+the pwsh gate and the PowerShell 7 detection) is adapted from dsh-win-pwsh7
+in xinspark/dsh-win-pwsh7 (MIT), Copyright (c) 2026 XinSpark, at tag v0.3.4
+(commit 2fad2bc). Upstream: https://github.com/xinspark/dsh-win-pwsh7
+License: licenses/xinspark-dsh-win-pwsh7/LICENSE
+
 The native worker's DOCX reader uses pinned third-party Rust ZIP/XML libraries.
 Their exact versions and dependency rationale are recorded in docs/document-dependencies.md;
 original license notices (MIT choices for dual-licensed packages, plus zlib-rs's Zlib license)

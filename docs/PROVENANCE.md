@@ -3,6 +3,76 @@
 What this repository is, where its parts came from, what was verified, and what
 was not.
 
+## Unreleased: built-in Windows PowerShell 7 runtime (upstream dsh-win-pwsh7 v0.3.4)
+
+`src/pwsh7/runtime.ts`, `src/pwsh7/install.ts` and `src/pwsh7/mount.ts` adapt
+[xinspark/dsh-win-pwsh7](https://github.com/xinspark/dsh-win-pwsh7) (MIT, Copyright (c) 2026
+XinSpark) at tag `v0.3.4` (commit `2fad2bc`; upstream HEAD `539479f` after the tag only
+updates testing notes). Upstream `index.js` became the three TypeScript modules (detection,
+effective-runtime reading and the pwsh gate; Store install through UI Automation; the
+`pwsh7_status` / `pwsh7_install` tools and the prompt note). The standalone plugin page in
+upstream `client.js` is replaced by runtime facts on the dsh-ops settings page. The upstream
+MIT license text is kept in `licenses/xinspark-dsh-win-pwsh7/LICENSE`.
+
+Upstream v0.3.4 changed no runtime code: `index.js`, `client.js`, `lib/typert.host.js`,
+`locale/` and `cordis.patch.yml` are byte-identical to v0.3.3. That release widened the
+standalone plugin's own `engines.dsh` upper bound to `<0.5.0-0` and set its
+`dsh.verifiedAgainst` to `0.4.0-rc.2`; dsh-ops carries no per-runtime engines field (its own
+`engines.dsh` is `>=0.4.0-rc.1`), so syncing to v0.3.4 changed no shipped behaviour. The
+upstream v0.3.4 notes record that the private executor fields the gate refreshes
+(`declaredPwshPath`, `resolvedPwshPath`), the `pwshPath` getter, the two slot names and the
+row-config key still hold on DSH 0.4.0-rc.2, which is the host dsh-ops is built and tested
+against.
+
+Local differences from upstream:
+
+- The runtime is a strict TypeScript port split across three modules rather than one
+  JavaScript file; tool names (`pwsh7_status`, `pwsh7_install`), the `DSH_WIN_PWSH7_TICK_MS`,
+  `DSH_WIN_PWSH7_RECHECK_MS`, `DSH_WIN_PWSH7_GATE_TTL_MS` and
+  `DSH_WIN_PWSH7_STORE_UI_TIMEOUT_MS` overrides, the Store product id and the reason codes
+  are unchanged.
+- Its switches live in the dsh-ops row's `other` section (`other.pwsh7Gate`, default on;
+  `other.pwsh7OverridePath`, default empty for automatic detection) instead of a row owned by
+  the plugin itself; `other.pwsh7Link` (default on) keeps the host `pwsh` tool visible so the
+  built-in runtime can gate it.
+- The standalone plugin page (file picker, patch copy button, its own re-detect button) is
+  not reproduced; the dsh-ops settings page shows the same runtime facts (gate state and
+  version, blocked reason code, effective path) and the full report stays available through
+  `pwsh7_status`.
+- The runtime is mounted only on Windows; other platforms register neither tool nor prompt.
+
+中文：
+
+`src/pwsh7/runtime.ts`、`src/pwsh7/install.ts`、`src/pwsh7/mount.ts` 改编自
+[xinspark/dsh-win-pwsh7](https://github.com/xinspark/dsh-win-pwsh7)（MIT，Copyright (c) 2026
+XinSpark）标签 `v0.3.4`（提交 `2fad2bc`；上游 HEAD `539479f` 在标签之后只更新了测试记录）。
+上游 `index.js` 拆为三个 TypeScript 模块（探测、实际运行时读取与 pwsh 门禁；通过 UI
+Automation 的 Store 安装；`pwsh7_status` / `pwsh7_install` 工具与提示词注记）。上游
+`client.js` 的独立插件页由 dsh-ops 设置页的运行时状态取代。上游 MIT 许可全文保留在
+`licenses/xinspark-dsh-win-pwsh7/LICENSE`。
+
+上游 v0.3.4 未改动任何运行时代码：`index.js`、`client.js`、`lib/typert.host.js`、
+`locale/`、`cordis.patch.yml` 与 v0.3.3 逐字节相同。该版本只把独立插件自身的
+`engines.dsh` 上界放宽到 `<0.5.0-0`，并把 `dsh.verifiedAgainst` 设为 `0.4.0-rc.2`；dsh-ops
+没有按运行时区分的 engines 字段（自身的 `engines.dsh` 为 `>=0.4.0-rc.1`），因此同步到
+v0.3.4 不改变任何已发布行为。上游 v0.3.4 记录门禁所刷新的私有字段
+（`declaredPwshPath`、`resolvedPwshPath`）、`pwshPath` getter、两个槽位名与行配置键在
+DSH 0.4.0-rc.2 上仍然成立，而 0.4.0-rc.2 正是 dsh-ops 构建与测试所针对的宿主。
+
+相对上游的本地差异：
+
+- 运行时是拆分到三个模块的严格 TypeScript 移植，而非单个 JavaScript 文件；工具名
+  （`pwsh7_status`、`pwsh7_install`）、`DSH_WIN_PWSH7_TICK_MS`、`DSH_WIN_PWSH7_RECHECK_MS`、
+  `DSH_WIN_PWSH7_GATE_TTL_MS`、`DSH_WIN_PWSH7_STORE_UI_TIMEOUT_MS` 覆盖项、Store 产品 ID
+  与原因码均未改变。
+- 开关位于 dsh-ops 行的 `other` 段（`other.pwsh7Gate` 默认开启；`other.pwsh7OverridePath`
+  默认空，即自动探测），而非插件自己的行；`other.pwsh7Link`（默认开启）保留宿主 `pwsh`
+  工具可见，供内置运行时门禁接管。
+- 不复刻独立插件页（文件选择器、补丁复制按钮、自有重新探测按钮）；dsh-ops 设置页显示同样
+  的运行时状态（门禁状态与版本、被拦截原因码、实际路径），完整报告仍可通过
+  `pwsh7_status` 获取。
+- 运行时仅在 Windows 挂载；其它平台既不注册工具也不注册提示。
+
 ## Unreleased: built-in Windows file-link normalization
 
 `src/ui/settings/file-link-fix.ts` (compiled into `lib/client.js`) adapts the

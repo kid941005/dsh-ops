@@ -13,7 +13,7 @@ English: [Bash and PowerShell coexistence](shell-coexistence.md).
 
 ## 内置 PowerShell 7 运行时
 
-Windows 上 OPS 已内置原 `dsh-win-pwsh7` 的 PowerShell 7 监管能力。门禁开启时，在探测确认实际运行时为 PowerShell 7（普通 `pwsh.exe` 或版本稳定的 Store 家族别名）之前，宿主 `pwsh` 工具调用会被拒绝，绝不静默回退到 Windows PowerShell 5.1。模型可用 `pwsh7_status` 获取精确的 profile 配置补丁，或用 `pwsh7_install` 通过 UI Automation 打开 Microsoft Store 并点击安装；安装前会先确认当前无 VPN，且作为后台任务运行。`other.pwsh7OverridePath` 可固定自定义 `pwsh.exe` 路径。关闭 `other.pwsh7Gate` 即恢复宿主 `pwsh` 的默认行为，不卸载任何东西。该运行时仅限 Windows，其它平台不注册工具或提示。
+Windows 上 OPS 已内置原 `dsh-win-pwsh7` 的 PowerShell 7 监管能力。门禁开启时，在探测确认实际运行时为 PowerShell 7（普通 `pwsh.exe` 或版本稳定的 Store 家族别名）之前，宿主 `pwsh` 工具调用会被拒绝，绝不静默回退到 Windows PowerShell 5.1。模型可用 `pwsh7_status` 获取精确的 profile 配置补丁，或用 `pwsh7_install` 通过 UI Automation 打开 Microsoft Store 并点击安装；安装前会先确认当前无 VPN，且作为后台任务运行。`other.pwsh7OverridePath` 可固定自定义 `pwsh.exe` 路径。关闭 `other.pwsh7Gate` 即恢复宿主 `pwsh` 的默认行为，不卸载任何东西。该运行时仅限 Windows，其它平台不注册工具或提示。内置运行时跟随上游 `xinspark/dsh-win-pwsh7` v0.3.4（MIT；上游已在 DSH 0.4.0-rc.2 上复核门禁契约）；来源与本地差异记录在 `docs/PROVENANCE.md`。
 
 ## 提示词与执行契约
 
