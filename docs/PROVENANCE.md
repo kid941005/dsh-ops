@@ -82,14 +82,14 @@ Deltas from the upstream implementation, all local to dsh-ops:
 
 Only the address passed to the preview controller changes; message text,
 session logs, files on disk, HTTP(S) links and query/fragment parameters are
-untouched. The package declares `@deepseek-ai/dsh-client-ui-sidebar-right` in
-`dsh.client.inject` (matching the upstream plugin) so the host loads the
-service before this bundle. Host `dsh-client-modules` skips that edge when the
-package is absent and throws if the package exists but fails to load, so the
-declaration does not make the service a hard requirement for hosts that do not
-ship it; the optional `ctx.inject(['sidebarRight'], ...)` scope remains the
-only runtime dependency and waits for the service to arrive. The upstream MIT
-license text is kept in `licenses/xiaoneil-dsh-file-link-fix/LICENSE`.
+untouched. The package deliberately does **not** list
+`@deepseek-ai/dsh-client-ui-sidebar-right` in `dsh.client.inject`: that edge
+only orders module loading, and the client module system fails the whole
+dsh-ops bundle when a listed dependency exists but fails to load. The optional
+`ctx.inject(['sidebarRight'], ...)` scope is the only runtime dependency and
+waits for the service to arrive, so a broken or absent sidebar package can
+never take the settings client down with it. The upstream MIT license text is
+kept in `licenses/xiaoneil-dsh-file-link-fix/LICENSE`.
 
 `src/ui/settings/file-link-fix.ts`（编译进 `lib/client.js`）改编自
 [xiaoneil/dsh-plugins](https://github.com/xiaoneil/dsh-plugins/tree/28c5ca44de2581e4d3a5da3f41e5fc9cd43f7d88/file-link-fix)
@@ -111,9 +111,9 @@ license text is kept in `licenses/xiaoneil-dsh-file-link-fix/LICENSE`.
 - **已知边界。** 其他插件在 dsh-ops 活跃期间无条件覆盖方法，会把本插件层移出调用链，直到下次激活才重新包装。其他插件卸载时若无条件写回它加载时看到的函数，可能让较早的休眠层重新浮到顶部；该层遵循共享的 owner 计数，仍有激活时继续规范化，否则直通并在首次调用时退役。
 
 仅改变传给预览控制器的地址，不改消息文本、会话日志、磁盘文件、HTTP(S) 链接和查询/片段参数。
-包的 `dsh.client.inject` 增加 `@deepseek-ai/dsh-client-ui-sidebar-right`（与上游插件一致），让宿主
-先加载该服务。宿主 `dsh-client-modules` 在缺少该包时跳过这条依赖边，在包存在但加载失败时会抛错级联，
-因此该声明不会让未随附此包的宿主产生硬性依赖；运行期仍只依赖可选的 `ctx.inject(['sidebarRight'], ...)` 作用域等待服务到达。
+本包有意**不**在 `dsh.client.inject` 中列出 `@deepseek-ai/dsh-client-ui-sidebar-right`：这条依赖边只负责模块加载顺序，
+而客户端模块系统在所列依赖存在但加载失败时会让整个 dsh-ops bundle 一起失败。运行期只依赖可选的
+`ctx.inject(['sidebarRight'], ...)` 作用域等待服务到达，因此 sidebar 包缺失或损坏都不会拖垮设置客户端。
 上游 MIT 许可全文保留在 `licenses/xiaoneil-dsh-file-link-fix/LICENSE`。
 
 ## Unreleased: OPS PTC preset fragment

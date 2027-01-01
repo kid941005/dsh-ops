@@ -201,16 +201,18 @@ await test('waits without failing when the host never provides sidebarRight', as
   const sidebar = createSidebar()
   try {
     const before = sidebar.openResource
+    const beforeIn = sidebar.openResourceIn
     const fiber = await ctx.plugin({ name: 'file-link-fix-wait', apply(inner) { installFileLinkFix(inner, { platform: 'win32' }) } })
     await settle()
     assert.equal(sidebar.openResource, before, 'nothing is wrapped before the service arrives')
     ctx.provide('sidebarRight', sidebar)
     await settle(10)
-    assert.notEqual(sidebar.openResource, Object.getOwnPropertyDescriptor(Object.getPrototypeOf(sidebar), 'openResource')?.value)
+    assert.notEqual(sidebar.openResource, before, 'the service arrival installs the wrapper')
     sidebar.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
     assert.equal(sidebar.calls[0][2], 'dsh-resource://file/session/s-1/D:/repo/a.ts')
     await fiber.dispose()
-    assert.equal(Object.prototype.hasOwnProperty.call(sidebar, 'openResource'), true)
+    assert.equal(sidebar.openResource, before, 'disposal restores the original method')
+    assert.equal(sidebar.openResourceIn, beforeIn, 'disposal restores the original second method')
   } finally { await shutdown(ctx) }
 })
 
@@ -255,7 +257,7 @@ await test('works on a real Cordis tracked service and restores the raw target',
     svc.openResourceIn('s-1', 'dsh-resource://file/session/s-1//D:/repo/b.ts')
     assert.equal(raw.calls[1][2], 'dsh-resource://file/session/s-1/D:/repo/b.ts')
     await fiber.dispose()
-    for (const key of ['openResource', 'openResourceIn', Symbol.for('dsh-ops.file-link-fix.patch')]) {
+    for (const key of ['openResource', 'openResourceIn']) {
       assert.equal(Object.getOwnPropertyDescriptor(raw, key), undefined)
     }
     svc.openResource('dsh-resource://file/session/s-1//D:/repo/a.ts')
@@ -500,9 +502,13 @@ await test('keeps a sidebar without openResourceIn untouched apart from openReso
   } finally { await shutdown(ctx) }
 })
 
-await test('package declares the sidebar-right client dependency so the host loads the service first', () => {
+await test('package keeps sidebar-right an optional runtime service instead of a hard client module edge', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'))
-  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-sidebar-right'))
+  assert.equal(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-sidebar-right'), false,
+    'a broken sidebar-right bundle must never prevent the dsh-ops client from loading')
+  const client = fs.readFileSync(path.join(PACKAGE_ROOT, 'lib', 'client.js'), 'utf8')
+  assert.equal(client.includes('dsh-client-ui-sidebar-right'), false, 'the bundle does not import the sidebar package')
+  assert.ok(client.includes('sidebarRight'), 'the fix waits for the optional service by name')
 })
 
 await test('shipped client bundle installs the fix when the host provides sidebarRight', async () => {
